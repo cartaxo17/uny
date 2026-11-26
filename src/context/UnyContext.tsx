@@ -1,0 +1,1766 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type {
+  ApprovalStatus,
+  CreditCard,
+  Debt,
+  DebtPlanItem,
+  Goal,
+  InitialWorkspaceMemberDraft,
+  Investment,
+  MonthlySummary,
+  PlanTier,
+  Role,
+  TelegramMessage,
+  ThirdPartySettlement,
+  Transaction,
+  UnyState,
+  User,
+  Workspace,
+  WorkspaceMember,
+  WorkspaceRole,
+  WorkspaceType,
+} from '../types/uny';
+import { createInitialSeed } from '../data/mockSeed';
+import {
+  addMonthsToDate,
+  addMonthsToKey,
+  formatBRL,
+  generateBackupCodes,
+  generatePairCode,
+  getMonthKeyFromDate,
+  uid,
+} from '../utils/format';
+
+const STORAGE_KEY = 'uny_finance_state_v2';
+
+export type AuthStep = 'LOGIN' | 'TWO_FACTOR' | 'AUTHENTICATED';
+
+interface AddTransactionInput {
+  title: string;
+  amount: number;
+  type: Transaction['type'];
+  frequency: Transaction['frequency'];
+  category: string;
+  date: string;
+  status: Transaction['status'];
+  paymentMethod: Transaction['paymentMethod'];
+  cardId?: string;
+  totalInstallments?: number;
+  notes?: string;
+  source?: Transaction['source'];
+  isChildExpense?: boolean;
+  isEmployeeExpense?: boolean;
+  approvalStatus?: ApprovalStatus;
+}
+
+interface UnyContextValue {
+  state: UnyState;
+  authStep: AuthStep;
+  pendingUser: User | null;
+  currentUser: User | null;
+  activeWorkspace: Workspace | null;
+  userWorkspaces: Workspace[];
+  effectiveRole: Role;
+  activeTheme: 'light' | 'dark';
+  telegramAwaitingPassword: boolean;
+  telegramConsultationUnlocked: boolean;
+
+  // Theme per workspace (light / dark)
+  setWorkspaceTheme: (theme: 'light' | 'dark', workspaceId?: string) => void;
+  toggleActiveTheme: () => void;
+
+  // Real Auth & Registration
+  startLogin: (email: string, password: string) => { ok: boolean; error?: string };
+  registerAccount: (input: {
+    name: string;
+    email: string;
+    password: string;
+  }) => { ok: boolean; error?: string };
+  verifyTwoFactor: (code: string) => { ok: boolean; error?: string };
+  logout: () => void;
+
+  // Profile & Security
+  updateUserProfile: (name: string, email: string) => { ok: boolean; error?: string };
+  changeUserPassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => { ok: boolean; error?: string };
+
+  // Workspace & Month
+  setActiveWorkspaceId: (workspaceId: string) => void;
+  setSelectedMonth: (monthKey: string) => void;
+  createWorkspace: (
+    name: string,
+    type: WorkspaceType,
+    description?: string,
+    initialMembers?: InitialWorkspaceMemberDraft[]
+  ) => void;
+  updateWorkspace: (
+    workspaceId: string,
+    patch: Partial<Pick<Workspace, 'name' | 'type' | 'description'>>
+  ) => void;
+  deleteWorkspace: (workspaceId: string) => { ok: boolean; error?: string };
+
+  // User & RBAC Management
+  createSystemUser: (input: {
+    name: string;
+    email: string;
+    password: string;
+    isSuperAdmin?: boolean;
+  }) => { ok: boolean; userId?: string; error?: string };
+  toggleUserSuperAdmin: (userId: string) => { ok: boolean; error?: string };
+  linkExistingUserToWorkspace: (
+    workspaceId: string,
+    userId: string,
+    role: WorkspaceRole,
+    monthlyAllowance?: number
+  ) => { ok: boolean; error?: string };
+  createAndLinkUserToWorkspace: (
+    workspaceId: string,
+    input: {
+      name: string;
+      email: string;
+      password: string;
+      role: WorkspaceRole;
+      monthlyAllowance?: number;
+    }
+  ) => { ok: boolean; error?: string };
+  updateMemberRole: (
+    userId: string,
+    role: WorkspaceRole,
+    workspaceId?: string
+  ) => { ok: boolean; error?: string };
+  removeWorkspaceMember: (
+    userId: string,
+    workspaceId?: string
+  ) => { ok: boolean; error?: string };
+
+  // Platform Admin (metadata only, zero private financial access)
+  updateWorkspacePlan: (workspaceId: string, plan: PlanTier) => void;
+  toggleWorkspaceStatus: (workspaceId: string) => void;
+
+  // Isolated Workspace Data
+  workspaceTransactions: Transaction[];
+  workspaceCards: CreditCard[];
+  workspaceThirdParties: ThirdPartySettlement[];
+  workspaceDebts: Debt[];
+  workspaceGoals: Goal[];
+  workspaceInvestments: Investment[];
+  workspaceTelegramMessages: TelegramMessage[];
+  activeDebtMonthlyBudget: number;
+
+  // Analytics & Planners
+  getMonthlySummary: (monthKey: string) => MonthlySummary;
+  computeDebtPayoffPlan: (monthlyBudget: number) => {
+    items: DebtPlanItem[];
+    totalCurrentBalance: number;
+    totalRealPayable: number;
+    totalDiscountObtained: number;
+    totalDiscountPct: number;
+    totalMonthsToDebtFree: number;
+    debtFreeMonthKey: string;
+  };
+
+  // Financial CRUD
+  addTransaction: (input: AddTransactionInput) => Transaction[];
+  toggleTransactionStatus: (transactionId: string) => void;
+  deleteTransaction: (transactionId: string, deleteEntireGroup?: boolean) => void;
+  updateApprovalStatus: (transactionId: string, status: ApprovalStatus) => void;
+
+  addCard: (card: Omit<CreditCard, 'id' | 'workspaceId' | 'holderUserId'>) => void;
+  deleteCard: (cardId: string) => void;
+
+  addThirdParty: (
+    item: Omit<ThirdPartySettlement, 'id' | 'workspaceId' | 'status' | 'settledAmount'>
+  ) => void;
+  settleThirdParty: (id: string, amountPaid: number) => void;
+  payThirdPartyInstallment: (id: string) => void;
+  deleteThirdParty: (id: string) => void;
+
+  addDebt: (debt: Omit<Debt, 'id' | 'workspaceId' | 'status' | 'priorityOrder'>) => void;
+  reorderDebt: (debtId: string, direction: 'UP' | 'DOWN') => void;
+  setDebtMonthlyBudget: (amount: number) => void;
+  payOffDebt: (debtId: string, paidAmount: number) => void;
+  deleteDebt: (debtId: string) => void;
+
+  addGoal: (goal: Omit<Goal, 'id' | 'workspaceId'>) => void;
+  contributeToGoal: (goalId: string, amount: number) => void;
+  deleteGoal: (goalId: string) => void;
+
+  addInvestment: (inv: Omit<Investment, 'id' | 'workspaceId'>) => void;
+  addInvestmentContribution: (invId: string, amount: number) => void;
+  deleteInvestment: (invId: string) => void;
+
+  // Security & Telegram
+  toggleTwoFactor: () => void;
+  regenerateBackupCodes: () => void;
+  regenerateTelegramCode: () => void;
+  toggleTelegramLink: (handle?: string) => void;
+  sendTelegramBotCommand: (message: string) => void;
+  simulateTelegramReceiptOcr: () => void;
+
+  // Demo reset
+  resetDemoData: () => void;
+}
+
+const UnyContext = createContext<UnyContextValue | null>(null);
+
+const AVATAR_COLORS = [
+  'bg-slate-900 text-white',
+  'bg-teal-600 text-white',
+  'bg-indigo-600 text-white',
+  'bg-blue-600 text-white',
+  'bg-emerald-600 text-white',
+  'bg-amber-500 text-white',
+];
+
+function makeInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'UN';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function loadState(): UnyState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as UnyState;
+      if (parsed && Array.isArray(parsed.workspaces) && Array.isArray(parsed.users)) {
+        return {
+          ...parsed,
+          debtMonthlyBudgetByWorkspace: parsed.debtMonthlyBudgetByWorkspace ?? {},
+        };
+      }
+    }
+  } catch {
+    // Fallback to initial seed
+  }
+  const seed = createInitialSeed();
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return seed;
+}
+
+export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<UnyState>(() => loadState());
+  const [authStep, setAuthStep] = useState<AuthStep>('LOGIN');
+  const [pendingUserId, setPendingUserId] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+
+  // Telegram consultation password gate state (session-only, no 2FA required)
+  const [telegramAwaitingPassword, setTelegramAwaitingPassword] = useState(false);
+  const [telegramConsultationUnlocked, setTelegramConsultationUnlocked] = useState(false);
+  const [fallbackTheme, setFallbackTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('uny_fallback_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [state]);
+
+  const pendingUser = useMemo(
+    () => state.users.find((u) => u.id === pendingUserId) ?? null,
+    [state.users, pendingUserId]
+  );
+
+  const currentUser = useMemo(
+    () => state.users.find((u) => u.id === currentUserId) ?? null,
+    [state.users, currentUserId]
+  );
+
+  // Strictly only workspaces to which the logged-in user is linked
+  const userWorkspaces = useMemo(() => {
+    if (!currentUser) return [];
+    return state.workspaces.filter((ws) =>
+      ws.members.some((m) => m.userId === currentUser.id)
+    );
+  }, [state.workspaces, currentUser]);
+
+  const activeWorkspace = useMemo(() => {
+    if (!currentUser || userWorkspaces.length === 0) return null;
+    const exact = userWorkspaces.find((w) => w.id === state.activeWorkspaceId);
+    return exact ?? userWorkspaces[0];
+  }, [currentUser, userWorkspaces, state.activeWorkspaceId]);
+
+  useEffect(() => {
+    if (activeWorkspace && activeWorkspace.id !== state.activeWorkspaceId) {
+      setState((prev) => ({ ...prev, activeWorkspaceId: activeWorkspace.id }));
+    }
+  }, [activeWorkspace, state.activeWorkspaceId]);
+
+  // Real RBAC Role derived exclusively from membership in activeWorkspace (or pure SUPER_ADMIN)
+  const effectiveRole: Role = useMemo(() => {
+    if (!currentUser) return 'HOUSE_MEMBER';
+    if (activeWorkspace) {
+      const member = activeWorkspace.members.find((m) => m.userId === currentUser.id);
+      if (member) return member.role;
+    }
+    if (currentUser.isSuperAdmin) return 'SUPER_ADMIN';
+    return 'HOUSE_MEMBER';
+  }, [currentUser, activeWorkspace]);
+
+  const activeWsId = activeWorkspace?.id ?? '__none__';
+
+  const activeTheme: 'light' | 'dark' = useMemo(() => {
+    if (authStep === 'AUTHENTICATED' && activeWorkspace) {
+      return activeWorkspace.theme ?? 'light';
+    }
+    return fallbackTheme;
+  }, [authStep, activeWorkspace, fallbackTheme]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', activeTheme === 'dark');
+  }, [activeTheme]);
+
+  const setWorkspaceTheme = (theme: 'light' | 'dark', workspaceId?: string) => {
+    const targetId = workspaceId ?? activeWorkspace?.id;
+    if (authStep === 'AUTHENTICATED' && targetId) {
+      setState((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((ws) =>
+          ws.id === targetId ? { ...ws, theme } : ws
+        ),
+      }));
+    } else {
+      setFallbackTheme(theme);
+      try {
+        localStorage.setItem('uny_fallback_theme', theme);
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const toggleActiveTheme = () => {
+    setWorkspaceTheme(activeTheme === 'dark' ? 'light' : 'dark');
+  };
+
+  // Strict Workspace Isolation Selectors
+  const workspaceTransactions = useMemo(
+    () => state.transactions.filter((t) => t.workspaceId === activeWsId),
+    [state.transactions, activeWsId]
+  );
+
+  const workspaceCards = useMemo(
+    () => state.cards.filter((c) => c.workspaceId === activeWsId),
+    [state.cards, activeWsId]
+  );
+
+  const workspaceThirdParties = useMemo(
+    () => state.thirdParties.filter((t) => t.workspaceId === activeWsId),
+    [state.thirdParties, activeWsId]
+  );
+
+  const workspaceDebts = useMemo(
+    () =>
+      state.debts
+        .filter((d) => d.workspaceId === activeWsId)
+        .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99)),
+    [state.debts, activeWsId]
+  );
+
+  const workspaceGoals = useMemo(
+    () => state.goals.filter((g) => g.workspaceId === activeWsId),
+    [state.goals, activeWsId]
+  );
+
+  const workspaceInvestments = useMemo(
+    () => state.investments.filter((i) => i.workspaceId === activeWsId),
+    [state.investments, activeWsId]
+  );
+
+  const workspaceTelegramMessages = useMemo(
+    () => state.telegramMessages.filter((m) => m.workspaceId === activeWsId),
+    [state.telegramMessages, activeWsId]
+  );
+
+  const activeDebtMonthlyBudget = useMemo(
+    () => state.debtMonthlyBudgetByWorkspace[activeWsId] ?? 1500,
+    [state.debtMonthlyBudgetByWorkspace, activeWsId]
+  );
+
+  // =========================================================
+  // AUTH & REGISTRATION
+  // =========================================================
+  const startLogin = (email: string, password: string) => {
+    const normalized = email.trim().toLowerCase();
+    const user = state.users.find((u) => u.email.toLowerCase() === normalized);
+    if (!user) {
+      return { ok: false, error: 'Nenhuma conta encontrada com este e-mail.' };
+    }
+    if (user.passwordDemo !== password) {
+      return { ok: false, error: 'Senha incorreta. Tente novamente.' };
+    }
+    setPendingUserId(user.id);
+    setAuthStep('TWO_FACTOR');
+    return { ok: true };
+  };
+
+  const registerAccount = (input: { name: string; email: string; password: string }) => {
+    const cleanName = input.name.trim();
+    const cleanEmail = input.email.trim().toLowerCase();
+    if (!cleanName || !cleanEmail || input.password.length < 4) {
+      return { ok: false, error: 'Preencha nome, e-mail válido e senha (mínimo 4 caracteres).' };
+    }
+    if (state.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      return { ok: false, error: 'Já existe uma conta cadastrada com este e-mail.' };
+    }
+
+    const newUserId = uid('u');
+    const newWsId = uid('ws');
+    const today = new Date().toISOString().slice(0, 10);
+
+    const newUser: User = {
+      id: newUserId,
+      name: cleanName,
+      email: cleanEmail,
+      passwordDemo: input.password,
+      avatarInitials: makeInitials(cleanName),
+      avatarColor: AVATAR_COLORS[state.users.length % AVATAR_COLORS.length],
+      isSuperAdmin: false,
+      twoFactorEnabled: true,
+      twoFactorSecret: 'NB2W 45DF OIZA 7KMP',
+      twoFactorBackupCodes: generateBackupCodes(),
+      telegramLinked: false,
+      telegramPairCode: generatePairCode(),
+    };
+
+    const initialWorkspace: Workspace = {
+      id: newWsId,
+      name: `Casa de ${cleanName.split(' ')[0]}`,
+      type: 'HOUSE',
+      currency: 'BRL',
+      createdAt: today,
+      description: 'Ambiente pessoal criado automaticamente no cadastro',
+      plan: 'FREE',
+      status: 'ACTIVE',
+      members: [{ userId: newUserId, role: 'ADMIN', joinedAt: today }],
+    };
+
+    setState((prev) => ({
+      ...prev,
+      users: [...prev.users, newUser],
+      workspaces: [...prev.workspaces, initialWorkspace],
+      activeWorkspaceId: newWsId,
+      telegramMessages: [
+        ...prev.telegramMessages,
+        {
+          id: uid('tg'),
+          workspaceId: newWsId,
+          sender: 'BOT',
+          text: `Bem-vindo(a), ${cleanName}! Seu ambiente "${initialWorkspace.name}" está pronto para uso no @UnyFinanceBot.`,
+          timestamp: new Date().toTimeString().slice(0, 5),
+        },
+      ],
+    }));
+
+    setPendingUserId(newUserId);
+    setAuthStep('TWO_FACTOR');
+    return { ok: true };
+  };
+
+  const verifyTwoFactor = (code: string) => {
+    const clean = code.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      return { ok: false, error: 'Digite exatamente os 6 dígitos do App Authenticator.' };
+    }
+    if (!pendingUserId) {
+      return { ok: false, error: 'Sessão expirada. Faça login novamente.' };
+    }
+    const targetUserWorkspaces = state.workspaces.filter((ws) =>
+      ws.members.some((m) => m.userId === pendingUserId)
+    );
+    setCurrentUserId(pendingUserId);
+    setTelegramAwaitingPassword(false);
+    setTelegramConsultationUnlocked(false);
+    setAuthStep('AUTHENTICATED');
+    if (targetUserWorkspaces.length > 0) {
+      setState((prev) => ({ ...prev, activeWorkspaceId: targetUserWorkspaces[0].id }));
+    }
+    return { ok: true };
+  };
+
+  const logout = () => {
+    setCurrentUserId(null);
+    setPendingUserId(null);
+    setTelegramAwaitingPassword(false);
+    setTelegramConsultationUnlocked(false);
+    setAuthStep('LOGIN');
+  };
+
+  const updateUserProfile = (name: string, email: string) => {
+    if (!currentUser) return { ok: false, error: 'Usuário não autenticado.' };
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanName || !cleanEmail) {
+      return { ok: false, error: 'Nome e e-mail são obrigatórios.' };
+    }
+    const duplicate = state.users.some(
+      (u) => u.id !== currentUser.id && u.email.toLowerCase() === cleanEmail
+    );
+    if (duplicate) {
+      return { ok: false, error: 'Este e-mail já está sendo usado por outra conta.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              name: cleanName,
+              email: cleanEmail,
+              avatarInitials: makeInitials(cleanName),
+            }
+          : u
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const changeUserPassword = (currentPassword: string, newPassword: string) => {
+    if (!currentUser) return { ok: false, error: 'Usuário não autenticado.' };
+    if (currentUser.passwordDemo !== currentPassword) {
+      return { ok: false, error: 'A senha atual informada está incorreta.' };
+    }
+    if (newPassword.length < 4) {
+      return { ok: false, error: 'A nova senha deve ter pelo menos 4 caracteres.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, passwordDemo: newPassword } : u
+      ),
+    }));
+    return { ok: true };
+  };
+
+  // =========================================================
+  // WORKSPACE & USER / RBAC MANAGEMENT
+  // =========================================================
+  const setActiveWorkspaceId = (workspaceId: string) => {
+    setState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }));
+  };
+
+  const setSelectedMonth = (monthKey: string) => {
+    setState((prev) => ({ ...prev, selectedMonth: monthKey }));
+  };
+
+  const createWorkspace = (
+    name: string,
+    type: WorkspaceType,
+    description?: string,
+    initialMembers: InitialWorkspaceMemberDraft[] = []
+  ) => {
+    if (!currentUser) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const newWsId = uid('ws');
+
+    setState((prev) => {
+      const nextUsers = [...prev.users];
+      const members: WorkspaceMember[] = [
+        { userId: currentUser.id, role: 'ADMIN', joinedAt: today },
+      ];
+
+      for (const draft of initialMembers) {
+        let memberUserId: string | null = null;
+        if (draft.mode === 'EXISTING' && draft.existingUserId) {
+          memberUserId = draft.existingUserId;
+        } else if (draft.mode === 'NEW' && draft.newUserName && draft.newUserEmail) {
+          const cleanEmail = draft.newUserEmail.trim().toLowerCase();
+          const existing = nextUsers.find((u) => u.email.toLowerCase() === cleanEmail);
+          if (existing) {
+            memberUserId = existing.id;
+          } else {
+            const createdUser: User = {
+              id: uid('u'),
+              name: draft.newUserName.trim(),
+              email: cleanEmail,
+              passwordDemo: draft.newUserPassword?.trim() || '123456',
+              avatarInitials: makeInitials(draft.newUserName),
+              avatarColor: AVATAR_COLORS[nextUsers.length % AVATAR_COLORS.length],
+              isSuperAdmin: false,
+              twoFactorEnabled: false,
+              twoFactorSecret: 'KZXW 6YTBO 4R2M',
+              twoFactorBackupCodes: generateBackupCodes(),
+              telegramLinked: false,
+              telegramPairCode: generatePairCode(),
+            };
+            nextUsers.push(createdUser);
+            memberUserId = createdUser.id;
+          }
+        }
+
+        if (memberUserId && !members.some((m) => m.userId === memberUserId)) {
+          members.push({
+            userId: memberUserId,
+            role: draft.role,
+            joinedAt: today,
+            monthlyAllowance:
+              draft.role === 'CHILD' ? draft.monthlyAllowance ?? 250 : undefined,
+          });
+        }
+      }
+
+      const newWs: Workspace = {
+        id: newWsId,
+        name: name.trim(),
+        type,
+        currency: 'BRL',
+        createdAt: today,
+        description:
+          description?.trim() ||
+          (type === 'HOUSE' ? 'Ambiente residencial' : 'Ambiente empresarial'),
+        plan: type === 'COMPANY' ? 'PRO' : 'FREE',
+        status: 'ACTIVE',
+        members,
+      };
+
+      return {
+        ...prev,
+        users: nextUsers,
+        workspaces: [...prev.workspaces, newWs],
+        activeWorkspaceId: newWsId,
+        debtMonthlyBudgetByWorkspace: {
+          ...prev.debtMonthlyBudgetByWorkspace,
+          [newWsId]: 1500,
+        },
+        telegramMessages: [
+          ...prev.telegramMessages,
+          {
+            id: uid('tg'),
+            workspaceId: newWsId,
+            sender: 'BOT',
+            text: `Ambiente "${newWs.name}" criado e pronto! Envie um gasto ou receita para registrar aqui.`,
+            timestamp: new Date().toTimeString().slice(0, 5),
+          },
+        ],
+      };
+    });
+  };
+
+  const updateWorkspace = (
+    workspaceId: string,
+    patch: Partial<Pick<Workspace, 'name' | 'type' | 'description'>>
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? { ...ws, ...patch } : ws)),
+    }));
+  };
+
+  const deleteWorkspace = (workspaceId: string) => {
+    const ws = state.workspaces.find((w) => w.id === workspaceId);
+    const myMembership = ws?.members.find((m) => m.userId === currentUser?.id);
+    if (myMembership?.role !== 'ADMIN') {
+      return { ok: false, error: 'Apenas Administradores podem excluir o ambiente.' };
+    }
+    if (userWorkspaces.length <= 1) {
+      return { ok: false, error: 'Você precisa manter pelo menos 1 ambiente ativo.' };
+    }
+    const nextWs = userWorkspaces.find((w) => w.id !== workspaceId);
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.filter((w) => w.id !== workspaceId),
+      transactions: prev.transactions.filter((t) => t.workspaceId !== workspaceId),
+      cards: prev.cards.filter((c) => c.workspaceId !== workspaceId),
+      thirdParties: prev.thirdParties.filter((t) => t.workspaceId !== workspaceId),
+      debts: prev.debts.filter((d) => d.workspaceId !== workspaceId),
+      goals: prev.goals.filter((g) => g.workspaceId !== workspaceId),
+      investments: prev.investments.filter((i) => i.workspaceId !== workspaceId),
+      activeWorkspaceId: nextWs ? nextWs.id : prev.activeWorkspaceId,
+    }));
+    return { ok: true };
+  };
+
+  const createSystemUser = (input: {
+    name: string;
+    email: string;
+    password: string;
+    isSuperAdmin?: boolean;
+  }) => {
+    const cleanName = input.name.trim();
+    const cleanEmail = input.email.trim().toLowerCase();
+    if (!cleanName || !cleanEmail || input.password.length < 4) {
+      return { ok: false, error: 'Informe nome, e-mail válido e senha (mínimo 4 caracteres).' };
+    }
+    if (state.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      return { ok: false, error: 'Já existe um usuário com este e-mail.' };
+    }
+    const newId = uid('u');
+    const newUser: User = {
+      id: newId,
+      name: cleanName,
+      email: cleanEmail,
+      passwordDemo: input.password,
+      avatarInitials: makeInitials(cleanName),
+      avatarColor: AVATAR_COLORS[state.users.length % AVATAR_COLORS.length],
+      isSuperAdmin: Boolean(input.isSuperAdmin),
+      twoFactorEnabled: false,
+      twoFactorSecret: 'NB2W 45DF OIZA 9P2X',
+      twoFactorBackupCodes: generateBackupCodes(),
+      telegramLinked: false,
+      telegramPairCode: generatePairCode(),
+    };
+    setState((prev) => ({ ...prev, users: [...prev.users, newUser] }));
+    return { ok: true, userId: newId };
+  };
+
+  const toggleUserSuperAdmin = (userId: string) => {
+    if (!currentUser?.isSuperAdmin) {
+      return { ok: false, error: 'Apenas Super Admins podem alterar este privilégio.' };
+    }
+    if (userId === currentUser.id) {
+      return { ok: false, error: 'Você não pode remover seu próprio status de Super Admin.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === userId ? { ...u, isSuperAdmin: !u.isSuperAdmin } : u
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const linkExistingUserToWorkspace = (
+    workspaceId: string,
+    userId: string,
+    role: WorkspaceRole,
+    monthlyAllowance?: number
+  ) => {
+    const ws = state.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return { ok: false, error: 'Ambiente não encontrado.' };
+    const myMembership = ws.members.find((m) => m.userId === currentUser?.id);
+    if (myMembership?.role !== 'ADMIN' && !currentUser?.isSuperAdmin) {
+      return { ok: false, error: 'Apenas Administradores podem vincular usuários.' };
+    }
+    if (ws.members.some((m) => m.userId === userId)) {
+      return { ok: false, error: 'Este usuário já está vinculado a este ambiente.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((w) =>
+        w.id === workspaceId
+          ? {
+              ...w,
+              members: [
+                ...w.members,
+                {
+                  userId,
+                  role,
+                  joinedAt: new Date().toISOString().slice(0, 10),
+                  monthlyAllowance: role === 'CHILD' ? monthlyAllowance ?? 250 : undefined,
+                },
+              ],
+            }
+          : w
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const createAndLinkUserToWorkspace = (
+    workspaceId: string,
+    input: {
+      name: string;
+      email: string;
+      password: string;
+      role: WorkspaceRole;
+      monthlyAllowance?: number;
+    }
+  ) => {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const existing = state.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (existing) {
+      return linkExistingUserToWorkspace(
+        workspaceId,
+        existing.id,
+        input.role,
+        input.monthlyAllowance
+      );
+    }
+
+    const res = createSystemUser({
+      name: input.name,
+      email: cleanEmail,
+      password: input.password,
+      isSuperAdmin: false,
+    });
+    if (!res.ok || !res.userId) return res;
+
+    const newUserId = res.userId;
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((w) =>
+        w.id === workspaceId
+          ? {
+              ...w,
+              members: [
+                ...w.members,
+                {
+                  userId: newUserId,
+                  role: input.role,
+                  joinedAt: new Date().toISOString().slice(0, 10),
+                  monthlyAllowance:
+                    input.role === 'CHILD' ? input.monthlyAllowance ?? 250 : undefined,
+                },
+              ],
+            }
+          : w
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const updateMemberRole = (
+    userId: string,
+    role: WorkspaceRole,
+    workspaceId = activeWsId
+  ) => {
+    const ws = state.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return { ok: false, error: 'Ambiente não encontrado.' };
+    const myMembership = ws.members.find((m) => m.userId === currentUser?.id);
+    if (myMembership?.role !== 'ADMIN') {
+      return { ok: false, error: 'Apenas Admins podem alterar permissões de membros.' };
+    }
+    const target = ws.members.find((m) => m.userId === userId);
+    const adminCount = ws.members.filter((m) => m.role === 'ADMIN').length;
+    if (target?.role === 'ADMIN' && role !== 'ADMIN' && adminCount <= 1) {
+      return { ok: false, error: 'O ambiente precisa manter pelo menos um Admin.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((w) =>
+        w.id === workspaceId
+          ? {
+              ...w,
+              members: w.members.map((m) =>
+                m.userId === userId
+                  ? {
+                      ...m,
+                      role,
+                      monthlyAllowance:
+                        role === 'CHILD' ? m.monthlyAllowance ?? 250 : undefined,
+                    }
+                  : m
+              ),
+            }
+          : w
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const removeWorkspaceMember = (userId: string, workspaceId = activeWsId) => {
+    const ws = state.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return { ok: false, error: 'Ambiente não encontrado.' };
+    const myMembership = ws.members.find((m) => m.userId === currentUser?.id);
+    if (myMembership?.role !== 'ADMIN') {
+      return { ok: false, error: 'Sem permissão para remover membros deste ambiente.' };
+    }
+    const target = ws.members.find((m) => m.userId === userId);
+    if (!target) return { ok: false, error: 'Membro não encontrado.' };
+    const adminCount = ws.members.filter((m) => m.role === 'ADMIN').length;
+    if (target.role === 'ADMIN' && adminCount <= 1) {
+      return { ok: false, error: 'O ambiente precisa ter pelo menos um Admin.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((w) =>
+        w.id === workspaceId
+          ? { ...w, members: w.members.filter((m) => m.userId !== userId) }
+          : w
+      ),
+    }));
+    return { ok: true };
+  };
+
+  // Platform Admin actions
+  const updateWorkspacePlan = (workspaceId: string, plan: PlanTier) => {
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? { ...ws, plan } : ws)),
+    }));
+  };
+
+  const toggleWorkspaceStatus = (workspaceId: string) => {
+    setState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) =>
+        ws.id === workspaceId
+          ? { ...ws, status: ws.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' }
+          : ws
+      ),
+    }));
+  };
+
+  // =========================================================
+  // ANALYTICS & PLANNERS
+  // =========================================================
+  const getMonthlySummary = (monthKey: string): MonthlySummary => {
+    const items = workspaceTransactions.filter(
+      (t) => t.monthKey === monthKey && t.approvalStatus !== 'REJECTED' && !t.isChildExpense
+    );
+    let realizedIncome = 0;
+    let forecastIncome = 0;
+    let realizedExpense = 0;
+    let forecastExpense = 0;
+    let pendingCount = 0;
+    let overdueCount = 0;
+
+    for (const tx of items) {
+      if (tx.type === 'INCOME') {
+        forecastIncome += tx.amount;
+        if (tx.status === 'PAID') realizedIncome += tx.amount;
+      } else {
+        forecastExpense += tx.amount;
+        if (tx.status === 'PAID') realizedExpense += tx.amount;
+      }
+      if (tx.status === 'PENDING') pendingCount++;
+      if (tx.status === 'OVERDUE') overdueCount++;
+    }
+
+    return {
+      monthKey,
+      realizedIncome,
+      forecastIncome,
+      realizedExpense,
+      forecastExpense,
+      realizedBalance: realizedIncome - realizedExpense,
+      forecastBalance: forecastIncome - forecastExpense,
+      pendingCount,
+      overdueCount,
+    };
+  };
+
+  const computeDebtPayoffPlan = (monthlyBudget: number) => {
+    const activeDebts = workspaceDebts.filter((d) => d.status !== 'PAID_OFF');
+    const safeBudget = Math.max(100, monthlyBudget);
+    let cumulativeCost = 0;
+    let totalCurrentBalance = 0;
+    let totalRealPayable = 0;
+    let totalDiscountObtained = 0;
+
+    const items: DebtPlanItem[] = activeDebts.map((debt) => {
+      const discountAmount = Math.max(0, debt.currentBalance - debt.discountOfferAmount);
+      const discountPct =
+        debt.currentBalance > 0 ? (discountAmount / debt.currentBalance) * 100 : 0;
+      totalCurrentBalance += debt.currentBalance;
+      totalRealPayable += debt.discountOfferAmount;
+      totalDiscountObtained += discountAmount;
+
+      const monthsForThisDebt = Math.max(1, Math.ceil(debt.discountOfferAmount / safeBudget));
+      cumulativeCost += debt.discountOfferAmount;
+      const cumulativeMonths = Math.max(1, Math.ceil(cumulativeCost / safeBudget));
+      const estimatedPayoffMonthKey = addMonthsToKey(state.selectedMonth, cumulativeMonths);
+
+      return {
+        debt,
+        discountAmount,
+        discountPct,
+        monthsForThisDebt,
+        cumulativeMonths,
+        estimatedPayoffMonthKey,
+      };
+    });
+
+    const totalMonthsToDebtFree =
+      items.length > 0 ? items[items.length - 1].cumulativeMonths : 0;
+    const debtFreeMonthKey = addMonthsToKey(state.selectedMonth, totalMonthsToDebtFree);
+    const totalDiscountPct =
+      totalCurrentBalance > 0 ? (totalDiscountObtained / totalCurrentBalance) * 100 : 0;
+
+    return {
+      items,
+      totalCurrentBalance,
+      totalRealPayable,
+      totalDiscountObtained,
+      totalDiscountPct,
+      totalMonthsToDebtFree,
+      debtFreeMonthKey,
+    };
+  };
+
+  // =========================================================
+  // FINANCIAL CRUD
+  // =========================================================
+  const addTransaction = (input: AddTransactionInput): Transaction[] => {
+    if (!activeWorkspace) return [];
+    const installments = Math.max(1, Math.min(36, Math.round(input.totalInstallments || 1)));
+    const createdByUserId = currentUser?.id ?? 'u-fernando';
+    const created: Transaction[] = [];
+
+    if (installments === 1) {
+      const tx: Transaction = {
+        id: uid('tx'),
+        workspaceId: activeWorkspace.id,
+        title: input.title.trim(),
+        amount: Number(input.amount),
+        type: input.type,
+        frequency: input.frequency,
+        category: input.category,
+        date: input.date,
+        monthKey: getMonthKeyFromDate(input.date),
+        status: input.status,
+        paymentMethod: input.paymentMethod,
+        cardId: input.paymentMethod === 'CREDIT_CARD' ? input.cardId : undefined,
+        createdByUserId,
+        notes: input.notes?.trim() || undefined,
+        source: input.source ?? 'WEB',
+        isChildExpense: input.isChildExpense,
+        isEmployeeExpense: input.isEmployeeExpense,
+        approvalStatus: input.approvalStatus,
+      };
+      created.push(tx);
+    } else {
+      const groupId = uid('inst');
+      const perInstallment = Number((input.amount / installments).toFixed(2));
+      for (let i = 1; i <= installments; i++) {
+        const instDate = addMonthsToDate(input.date, i - 1);
+        const instMonth = getMonthKeyFromDate(instDate);
+        created.push({
+          id: `${groupId}-p${i}`,
+          workspaceId: activeWorkspace.id,
+          title: input.title.trim(),
+          amount: perInstallment,
+          type: input.type,
+          frequency: 'VARIABLE',
+          category: input.category,
+          date: instDate,
+          monthKey: instMonth,
+          status: i === 1 ? input.status : 'PENDING',
+          paymentMethod: input.paymentMethod,
+          cardId: input.paymentMethod === 'CREDIT_CARD' ? input.cardId : undefined,
+          installmentGroupId: groupId,
+          installmentNumber: i,
+          totalInstallments: installments,
+          createdByUserId,
+          notes: input.notes?.trim() || undefined,
+          source: input.source ?? 'WEB',
+        });
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      transactions: [...created, ...prev.transactions],
+    }));
+
+    return created;
+  };
+
+  const toggleTransactionStatus = (transactionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) =>
+        t.id === transactionId
+          ? { ...t, status: t.status === 'PAID' ? 'PENDING' : 'PAID' }
+          : t
+      ),
+    }));
+  };
+
+  const deleteTransaction = (transactionId: string, deleteEntireGroup = false) => {
+    setState((prev) => {
+      const target = prev.transactions.find((t) => t.id === transactionId);
+      if (!target) return prev;
+      if (deleteEntireGroup && target.installmentGroupId) {
+        return {
+          ...prev,
+          transactions: prev.transactions.filter(
+            (t) => t.installmentGroupId !== target.installmentGroupId
+          ),
+        };
+      }
+      return {
+        ...prev,
+        transactions: prev.transactions.filter((t) => t.id !== transactionId),
+      };
+    });
+  };
+
+  const updateApprovalStatus = (transactionId: string, status: ApprovalStatus) => {
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) =>
+        t.id === transactionId
+          ? {
+              ...t,
+              approvalStatus: status,
+              status: status === 'APPROVED' ? 'PAID' : 'PENDING',
+            }
+          : t
+      ),
+    }));
+  };
+
+  // Cards CRUD
+  const addCard = (card: Omit<CreditCard, 'id' | 'workspaceId' | 'holderUserId'>) => {
+    if (!activeWorkspace) return;
+    const newCard: CreditCard = {
+      ...card,
+      id: uid('card'),
+      workspaceId: activeWorkspace.id,
+      holderUserId: currentUser?.id ?? 'u-fernando',
+    };
+    setState((prev) => ({ ...prev, cards: [...prev.cards, newCard] }));
+  };
+
+  const deleteCard = (cardId: string) => {
+    setState((prev) => ({
+      ...prev,
+      cards: prev.cards.filter((c) => c.id !== cardId),
+    }));
+  };
+
+  // Third Parties CRUD
+  const addThirdParty = (
+    item: Omit<ThirdPartySettlement, 'id' | 'workspaceId' | 'status' | 'settledAmount'>
+  ) => {
+    if (!activeWorkspace) return;
+    const newItem: ThirdPartySettlement = {
+      ...item,
+      id: uid('tp'),
+      workspaceId: activeWorkspace.id,
+      settledAmount: 0,
+      paidInstallments: item.totalInstallments ? 0 : undefined,
+      status: 'OPEN',
+    };
+    setState((prev) => ({ ...prev, thirdParties: [newItem, ...prev.thirdParties] }));
+  };
+
+  const settleThirdParty = (id: string, amountPaid: number) => {
+    setState((prev) => ({
+      ...prev,
+      thirdParties: prev.thirdParties.map((tp) => {
+        if (tp.id !== id) return tp;
+        const nextSettled = Math.min(tp.totalAmount, tp.settledAmount + Math.max(0, amountPaid));
+        const nextStatus =
+          nextSettled >= tp.totalAmount - 0.01
+            ? 'SETTLED'
+            : nextSettled > 0
+              ? 'PARTIAL'
+              : 'OPEN';
+        const nextPaidInst =
+          tp.totalInstallments && nextStatus === 'SETTLED'
+            ? tp.totalInstallments
+            : tp.paidInstallments;
+        return {
+          ...tp,
+          settledAmount: nextStatus === 'SETTLED' ? tp.totalAmount : nextSettled,
+          paidInstallments: nextPaidInst,
+          status: nextStatus,
+        };
+      }),
+    }));
+  };
+
+  const payThirdPartyInstallment = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      thirdParties: prev.thirdParties.map((tp) => {
+        if (tp.id !== id) return tp;
+        const totalInst = tp.totalInstallments ?? 1;
+        const currentPaid = tp.paidInstallments ?? 0;
+        const nextPaid = Math.min(totalInst, currentPaid + 1);
+        const installmentValue = tp.totalAmount / totalInst;
+        const nextSettled =
+          nextPaid >= totalInst
+            ? tp.totalAmount
+            : Math.min(tp.totalAmount, Number((tp.settledAmount + installmentValue).toFixed(2)));
+        return {
+          ...tp,
+          paidInstallments: nextPaid,
+          settledAmount: nextSettled,
+          status: nextPaid >= totalInst ? 'SETTLED' : 'PARTIAL',
+        };
+      }),
+    }));
+  };
+
+  const deleteThirdParty = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      thirdParties: prev.thirdParties.filter((t) => t.id !== id),
+    }));
+  };
+
+  // Debts CRUD + Reorder + Monthly Budget
+  const addDebt = (debt: Omit<Debt, 'id' | 'workspaceId' | 'status' | 'priorityOrder'>) => {
+    if (!activeWorkspace) return;
+    const maxOrder = workspaceDebts.reduce((m, d) => Math.max(m, d.priorityOrder ?? 0), 0);
+    const newDebt: Debt = {
+      ...debt,
+      id: uid('debt'),
+      workspaceId: activeWorkspace.id,
+      status: 'ACTIVE',
+      priorityOrder: maxOrder + 1,
+    };
+    setState((prev) => ({ ...prev, debts: [...prev.debts, newDebt] }));
+  };
+
+  const reorderDebt = (debtId: string, direction: 'UP' | 'DOWN') => {
+    const active = workspaceDebts.filter((d) => d.status !== 'PAID_OFF');
+    const idx = active.findIndex((d) => d.id === debtId);
+    if (idx === -1) return;
+    const swapIdx = direction === 'UP' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= active.length) return;
+
+    const reordered = [...active];
+    [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+    const orderMap = new Map<string, number>();
+    reordered.forEach((d, i) => orderMap.set(d.id, i + 1));
+
+    setState((prev) => ({
+      ...prev,
+      debts: prev.debts.map((d) =>
+        orderMap.has(d.id) ? { ...d, priorityOrder: orderMap.get(d.id)! } : d
+      ),
+    }));
+  };
+
+  const setDebtMonthlyBudget = (amount: number) => {
+    if (!activeWorkspace) return;
+    setState((prev) => ({
+      ...prev,
+      debtMonthlyBudgetByWorkspace: {
+        ...prev.debtMonthlyBudgetByWorkspace,
+        [activeWorkspace.id]: Math.max(100, amount),
+      },
+    }));
+  };
+
+  const payOffDebt = (debtId: string, paidAmount: number) => {
+    if (!activeWorkspace) return;
+    const debt = state.debts.find((d) => d.id === debtId);
+    if (!debt) return;
+    setState((prev) => ({
+      ...prev,
+      debts: prev.debts.map((d) =>
+        d.id === debtId ? { ...d, status: 'PAID_OFF', discountOfferAmount: paidAmount } : d
+      ),
+      transactions: [
+        {
+          id: uid('tx'),
+          workspaceId: activeWorkspace.id,
+          title: `Quitação de Dívida: ${debt.creditor}`,
+          amount: paidAmount,
+          type: 'EXPENSE',
+          frequency: 'VARIABLE',
+          category: 'Quitação de Dívida',
+          date: `${state.selectedMonth}-25`,
+          monthKey: state.selectedMonth,
+          status: 'PAID',
+          paymentMethod: 'PIX',
+          createdByUserId: currentUser?.id ?? 'u-fernando',
+          notes: `Economia obtida: ${formatBRL(Math.max(0, debt.currentBalance - paidAmount))}`,
+          source: 'WEB',
+        },
+        ...prev.transactions,
+      ],
+    }));
+  };
+
+  const deleteDebt = (debtId: string) => {
+    setState((prev) => ({
+      ...prev,
+      debts: prev.debts.filter((d) => d.id !== debtId),
+    }));
+  };
+
+  // Goals CRUD
+  const addGoal = (goal: Omit<Goal, 'id' | 'workspaceId'>) => {
+    if (!activeWorkspace) return;
+    const newGoal: Goal = {
+      ...goal,
+      id: uid('goal'),
+      workspaceId: activeWorkspace.id,
+    };
+    setState((prev) => ({ ...prev, goals: [newGoal, ...prev.goals] }));
+  };
+
+  const contributeToGoal = (goalId: string, amount: number) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g) =>
+        g.id === goalId
+          ? { ...g, currentAmount: Math.min(g.targetAmount, g.currentAmount + Math.max(0, amount)) }
+          : g
+      ),
+    }));
+  };
+
+  const deleteGoal = (goalId: string) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.filter((g) => g.id !== goalId),
+    }));
+  };
+
+  // Investments CRUD
+  const addInvestment = (inv: Omit<Investment, 'id' | 'workspaceId'>) => {
+    if (!activeWorkspace) return;
+    const newInv: Investment = {
+      ...inv,
+      id: uid('inv'),
+      workspaceId: activeWorkspace.id,
+    };
+    setState((prev) => ({ ...prev, investments: [newInv, ...prev.investments] }));
+  };
+
+  const addInvestmentContribution = (invId: string, amount: number) => {
+    setState((prev) => ({
+      ...prev,
+      investments: prev.investments.map((i) =>
+        i.id === invId
+          ? {
+              ...i,
+              investedAmount: i.investedAmount + amount,
+              currentValue: i.currentValue + amount,
+            }
+          : i
+      ),
+    }));
+  };
+
+  const deleteInvestment = (invId: string) => {
+    setState((prev) => ({
+      ...prev,
+      investments: prev.investments.filter((i) => i.id !== invId),
+    }));
+  };
+
+  // =========================================================
+  // SECURITY & TELEGRAM BOT (WITH OCR, /ambiente, PASSWORD GATE & EDIT BLOCK)
+  // =========================================================
+  const toggleTwoFactor = () => {
+    if (!currentUser) return;
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, twoFactorEnabled: !u.twoFactorEnabled } : u
+      ),
+    }));
+  };
+
+  const regenerateBackupCodes = () => {
+    if (!currentUser) return;
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, twoFactorBackupCodes: generateBackupCodes() } : u
+      ),
+    }));
+  };
+
+  const regenerateTelegramCode = () => {
+    if (!currentUser) return;
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, telegramPairCode: generatePairCode() } : u
+      ),
+    }));
+  };
+
+  const toggleTelegramLink = (handle?: string) => {
+    if (!currentUser) return;
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              telegramLinked: !u.telegramLinked,
+              telegramHandle: !u.telegramLinked
+                ? handle || `@${u.name.toLowerCase().replace(/\s+/g, '_')}_uny`
+                : undefined,
+            }
+          : u
+      ),
+    }));
+  };
+
+  const sendTelegramBotCommand = (rawText: string) => {
+    if (!activeWorkspace || !currentUser) return;
+    const text = rawText.trim();
+    if (!text) return;
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const targetWorkspaceId = activeWorkspace.id;
+
+    // Mask password if user is answering password prompt
+    const displayUserText = telegramAwaitingPassword ? '•••••• (senha enviada)' : text;
+    const userMsg: TelegramMessage = {
+      id: uid('tg'),
+      workspaceId: targetWorkspaceId,
+      sender: 'USER',
+      text: displayUserText,
+      timestamp: nowTime,
+    };
+
+    const lower = text.toLowerCase();
+    let botReplyText = '';
+    let linkedTransactionId: string | undefined;
+
+    // 1. Handle Password Gate Answer (no 2FA required)
+    if (telegramAwaitingPassword) {
+      if (text === currentUser.passwordDemo) {
+        setTelegramAwaitingPassword(false);
+        setTelegramConsultationUnlocked(true);
+        const summary = getMonthlySummary(state.selectedMonth);
+        botReplyText =
+          `Senha confirmada (sem 2FA necessário no chat).\n\n` +
+          `Resumo de ${activeWorkspace.name} (${state.selectedMonth}):\n` +
+          `• Receitas Realizadas: ${formatBRL(summary.realizedIncome)}\n` +
+          `• Despesas Realizadas: ${formatBRL(summary.realizedExpense)}\n` +
+          `• Saldo Realizado: ${formatBRL(summary.realizedBalance)}\n` +
+          `• Saldo Previsto: ${formatBRL(summary.forecastBalance)}`;
+      } else {
+        botReplyText =
+          'Senha incorreta. Para proteger sua privacidade, digite sua senha da conta Uny (ex.: 123456) ou envie outro comando para cancelar.';
+        if (lower.startsWith('/')) {
+          setTelegramAwaitingPassword(false);
+        }
+      }
+    }
+    // 2. Block Editing / Deletion via Chat (Security Policy)
+    else if (
+      /(editar|alterar|apagar|excluir|deletar|remover|estornar|\b\/editar\b|\b\/excluir\b)/i.test(
+        lower
+      )
+    ) {
+      botReplyText =
+        'Ação bloqueada por política de segurança!\nEdições e exclusões de lançamentos NÃO são permitidas pelo Telegram. Acesse o painel Web do Uny (protegido por 2FA) para alterar ou excluir registros.';
+    }
+    // 3. Pairing Command
+    else if (lower.startsWith('/vincular')) {
+      const codeMatch = text.match(/UNY-[A-Z0-9]{4}/i);
+      if (codeMatch) {
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === currentUser.id
+              ? {
+                  ...u,
+                  telegramLinked: true,
+                  telegramHandle: u.telegramHandle || `@${u.name.toLowerCase()}_uny`,
+                }
+              : u
+          ),
+        }));
+        botReplyText = `Conta pareada com sucesso via código ${codeMatch[0].toUpperCase()}!\nAmbiente padrão conectado: ${activeWorkspace.name}.`;
+      } else {
+        botReplyText = `Formato inválido. Use /vincular ${currentUser.telegramPairCode}.`;
+      }
+    }
+    // 4. Switch Workspace via /ambiente
+    else if (lower.startsWith('/ambiente')) {
+      const arg = text.replace(/^\/ambiente/i, '').trim().toLowerCase();
+      if (!arg) {
+        const list = userWorkspaces
+          .map((w, i) => `${i + 1}. ${w.name} (${w.type === 'HOUSE' ? 'Casa' : 'Empresa'})${w.id === activeWorkspace.id ? ' [ativo]' : ''}`)
+          .join('\n');
+        botReplyText = `Seus ambientes disponíveis:\n${list}\n\nPara trocar, envie: /ambiente <nome> (ex: /ambiente ${userWorkspaces.find((w) => w.id !== activeWorkspace.id)?.name ?? activeWorkspace.name})`;
+      } else {
+        const match = userWorkspaces.find(
+          (w) =>
+            w.name.toLowerCase().includes(arg) ||
+            (arg === 'casa' && w.type === 'HOUSE') ||
+            (arg === 'empresa' && w.type === 'COMPANY')
+        );
+        if (match) {
+          setActiveWorkspaceId(match.id);
+          botReplyText = `Ambiente ativo alterado para "${match.name}" (${match.type === 'HOUSE' ? 'Casa' : 'Empresa'})! Os próximos lançamentos serão salvos lá.`;
+        } else {
+          botReplyText = `Nenhum ambiente encontrado com "${arg}". Digite /ambiente para ver sua lista.`;
+        }
+      }
+    }
+    // 5. Password-protected Consultation (/resumo or /gastos)
+    else if (lower.startsWith('/resumo') || lower.startsWith('/gastos') || lower.startsWith('/saldo')) {
+      if (!telegramConsultationUnlocked) {
+        setTelegramAwaitingPassword(true);
+        botReplyText =
+          'Consulta protegida por senha.\nPor favor, digite a senha da sua conta Uny para liberar a consulta de gastos e saldo neste chat (não exige 2FA):';
+      } else {
+        const summary = getMonthlySummary(state.selectedMonth);
+        botReplyText =
+          `Resumo de ${activeWorkspace.name} (${state.selectedMonth}):\n` +
+          `• Receitas Realizadas: ${formatBRL(summary.realizedIncome)}\n` +
+          `• Despesas Realizadas: ${formatBRL(summary.realizedExpense)}\n` +
+          `• Saldo Realizado: ${formatBRL(summary.realizedBalance)}\n` +
+          `• Saldo Previsto: ${formatBRL(summary.forecastBalance)}`;
+      }
+    }
+    // 6. Natural language transaction parser
+    else {
+      const amountMatch = text.match(/(\d+(?:[.,]\d{1,2})?)/);
+      const installmentsMatch = lower.match(/(\d{1,2})x\b/);
+      if (amountMatch) {
+        const amount = parseFloat(amountMatch[1].replace(',', '.'));
+        const isIncome = /(recebi|ganhei|freela|salario|salário|venda|entrada|pix recebido)/i.test(
+          lower
+        );
+        const totalInstallments = installmentsMatch ? parseInt(installmentsMatch[1], 10) : 1;
+
+        const matchedCard = workspaceCards.find(
+          (c) => lower.includes(c.bank.toLowerCase()) || lower.includes(c.name.toLowerCase())
+        );
+        const paymentMethod: Transaction['paymentMethod'] = matchedCard
+          ? 'CREDIT_CARD'
+          : lower.includes('pix')
+            ? 'PIX'
+            : lower.includes('debito') || lower.includes('débito')
+              ? 'DEBIT'
+              : lower.includes('boleto')
+                ? 'BOLETO'
+                : totalInstallments > 1 && workspaceCards[0]
+                  ? 'CREDIT_CARD'
+                  : 'PIX';
+
+        const cardId =
+          paymentMethod === 'CREDIT_CARD' ? matchedCard?.id ?? workspaceCards[0]?.id : undefined;
+
+        const cleanedTitle = text
+          .replace(
+            /(gastei|paguei|comprei|recebi|ganhei|parcela|parcelado|no|na|em|de|com|pix|nubank|neon|santander|credito|crédito|debito|débito|boleto)/gi,
+            ''
+          )
+          .replace(/\d{1,2}x\b/gi, '')
+          .replace(/(\d+(?:[.,]\d{1,2})?)/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        const title = cleanedTitle
+          ? cleanedTitle.charAt(0).toUpperCase() + cleanedTitle.slice(1)
+          : isIncome
+            ? 'Receita via Telegram'
+            : 'Despesa via Telegram';
+
+        const category = isIncome
+          ? 'Receita Extra'
+          : /(mercado|supermercado|feira|padaria)/i.test(lower)
+            ? 'Supermercado'
+            : /(lanche|salgado|pizza|ifood|restaurante|cafe|café)/i.test(lower)
+              ? 'Lazer & Lanches'
+              : /(farmacia|farmácia|remedio|remédio)/i.test(lower)
+                ? 'Saúde'
+                : /(uber|gasolina|combustivel)/i.test(lower)
+                  ? 'Transporte'
+                  : 'Outros';
+
+        const created = addTransaction({
+          title,
+          amount,
+          type: isIncome ? 'INCOME' : 'EXPENSE',
+          frequency: 'VARIABLE',
+          category,
+          date: `${state.selectedMonth}-26`,
+          status: 'PAID',
+          paymentMethod,
+          cardId,
+          totalInstallments,
+          source: 'TELEGRAM',
+          notes: `Lançado via Telegram: "${text}"`,
+        });
+
+        linkedTransactionId = created[0]?.id;
+        botReplyText =
+          `${isIncome ? 'Receita' : 'Despesa'} registrada em ${activeWorkspace.name}!\n` +
+          `• Descrição: ${title}\n` +
+          `• Valor: ${formatBRL(amount)}${totalInstallments > 1 ? ` (${totalInstallments}x de ${formatBRL(amount / totalInstallments)})` : ''}\n` +
+          `• Categoria: ${category}\n` +
+          `• Pagamento: ${matchedCard ? matchedCard.name : paymentMethod}`;
+      } else {
+        botReplyText =
+          'Não entendi o comando. Exemplos aceitos:\n• "15,00 salgado padaria nubank"\n• "parcela 600 3x farmacia santander"\n• "/ambiente" (trocar ambiente)\n• "/resumo" (consulta protegida por senha)';
+      }
+    }
+
+    const botMsg: TelegramMessage = {
+      id: uid('tg'),
+      workspaceId: targetWorkspaceId,
+      sender: 'BOT',
+      text: botReplyText,
+      timestamp: nowTime,
+      linkedTransactionId,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      telegramMessages: [...prev.telegramMessages, userMsg, botMsg],
+    }));
+  };
+
+  const simulateTelegramReceiptOcr = () => {
+    if (!activeWorkspace || !currentUser) return;
+    const samples = [
+      { merchant: 'Padaria Bella Paulista', total: 38.9, category: 'Lazer & Lanches', itemsCount: 4 },
+      { merchant: 'Supermercado Pão de Açúcar', total: 187.4, category: 'Supermercado', itemsCount: 11 },
+      { merchant: 'Farmácia Raia', total: 74.5, category: 'Saúde', itemsCount: 3 },
+      { merchant: 'Posto Shell Select', total: 215.0, category: 'Transporte', itemsCount: 2 },
+    ];
+    const sample = samples[Math.floor(Math.random() * samples.length)];
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const defaultCard = workspaceCards[0];
+
+    const created = addTransaction({
+      title: `${sample.merchant} (Cupom OCR)`,
+      amount: sample.total,
+      type: 'EXPENSE',
+      frequency: 'VARIABLE',
+      category: sample.category,
+      date: `${state.selectedMonth}-26`,
+      status: 'PAID',
+      paymentMethod: defaultCard ? 'CREDIT_CARD' : 'PIX',
+      cardId: defaultCard?.id,
+      source: 'TELEGRAM',
+      notes: `Cupom fiscal lido via OCR (${sample.itemsCount} itens)`,
+    });
+
+    const userMsg: TelegramMessage = {
+      id: uid('tg'),
+      workspaceId: activeWorkspace.id,
+      sender: 'USER',
+      text: `[Foto enviada] Cupom Fiscal — ${sample.merchant}`,
+      timestamp: nowTime,
+      isReceiptOcr: true,
+      receiptMeta: {
+        merchant: sample.merchant,
+        total: sample.total,
+        itemsCount: sample.itemsCount,
+      },
+    };
+
+    const botMsg: TelegramMessage = {
+      id: uid('tg'),
+      workspaceId: activeWorkspace.id,
+      sender: 'BOT',
+      text:
+        `Leitura OCR concluída e salva em ${activeWorkspace.name}!\n` +
+        `• Estabelecimento: ${sample.merchant}\n` +
+        `• Itens detectados: ${sample.itemsCount}\n` +
+        `• Total extraído: ${formatBRL(sample.total)}\n` +
+        `• Categoria: ${sample.category}\n` +
+        `• Pagamento: ${defaultCard ? defaultCard.name : 'Pix'}`,
+      timestamp: nowTime,
+      linkedTransactionId: created[0]?.id,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      telegramMessages: [...prev.telegramMessages, userMsg, botMsg],
+    }));
+  };
+
+  const resetDemoData = () => {
+    const fresh = createInitialSeed();
+    setState(fresh);
+    setTelegramAwaitingPassword(false);
+    setTelegramConsultationUnlocked(false);
+    if (currentUserId) {
+      const stillExists = fresh.users.find((u) => u.id === currentUserId);
+      if (!stillExists) {
+        logout();
+      }
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const value: UnyContextValue = {
+    state,
+    authStep,
+    pendingUser,
+    currentUser,
+    activeWorkspace,
+    userWorkspaces,
+    effectiveRole,
+    activeTheme,
+    telegramAwaitingPassword,
+    telegramConsultationUnlocked,
+    setWorkspaceTheme,
+    toggleActiveTheme,
+    startLogin,
+    registerAccount,
+    verifyTwoFactor,
+    logout,
+    updateUserProfile,
+    changeUserPassword,
+    setActiveWorkspaceId,
+    setSelectedMonth,
+    createWorkspace,
+    updateWorkspace,
+    deleteWorkspace,
+    createSystemUser,
+    toggleUserSuperAdmin,
+    linkExistingUserToWorkspace,
+    createAndLinkUserToWorkspace,
+    updateMemberRole,
+    removeWorkspaceMember,
+    updateWorkspacePlan,
+    toggleWorkspaceStatus,
+    workspaceTransactions,
+    workspaceCards,
+    workspaceThirdParties,
+    workspaceDebts,
+    workspaceGoals,
+    workspaceInvestments,
+    workspaceTelegramMessages,
+    activeDebtMonthlyBudget,
+    getMonthlySummary,
+    computeDebtPayoffPlan,
+    addTransaction,
+    toggleTransactionStatus,
+    deleteTransaction,
+    updateApprovalStatus,
+    addCard,
+    deleteCard,
+    addThirdParty,
+    settleThirdParty,
+    payThirdPartyInstallment,
+    deleteThirdParty,
+    addDebt,
+    reorderDebt,
+    setDebtMonthlyBudget,
+    payOffDebt,
+    deleteDebt,
+    addGoal,
+    contributeToGoal,
+    deleteGoal,
+    addInvestment,
+    addInvestmentContribution,
+    deleteInvestment,
+    toggleTwoFactor,
+    regenerateBackupCodes,
+    regenerateTelegramCode,
+    toggleTelegramLink,
+    sendTelegramBotCommand,
+    simulateTelegramReceiptOcr,
+    resetDemoData,
+  };
+
+  return <UnyContext.Provider value={value}>{children}</UnyContext.Provider>;
+};
+
+export function useUny(): UnyContextValue {
+  const ctx = useContext(UnyContext);
+  if (!ctx) {
+    throw new Error('useUny deve ser usado dentro de UnyProvider');
+  }
+  return ctx;
+}

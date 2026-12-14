@@ -6,7 +6,10 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   CreditCard,
+  Database,
+  ExternalLink,
   Handshake,
   Home,
   LayoutDashboard,
@@ -66,6 +69,9 @@ export const Layout: React.FC<LayoutProps> = ({
     state,
     effectiveRole,
     activeTheme,
+    storageMode,
+    cloudSchemaMissing,
+    refreshCloudData,
     toggleActiveTheme,
     setActiveWorkspaceId,
     setSelectedMonth,
@@ -174,6 +180,19 @@ export const Layout: React.FC<LayoutProps> = ({
                   <LogOut className="w-3.5 h-3.5" />
                   Sair
                 </button>
+              </div>
+              <div className="mt-2 flex items-center gap-1.5 text-[10px] font-semibold text-slate-400">
+                {storageMode === 'SUPABASE' ? (
+                  <>
+                    <Cloud className="w-3 h-3 text-emerald-500" />
+                    <span className="text-emerald-600">Sincronizado com Supabase</span>
+                  </>
+                ) : (
+                  <>
+                    <Database className="w-3 h-3 text-amber-500" />
+                    <span>Modo Demo Local</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -403,7 +422,35 @@ export const Layout: React.FC<LayoutProps> = ({
           </header>
 
           {/* Page Content */}
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10">{children}</main>
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10">
+            {storageMode === 'SUPABASE' && cloudSchemaMissing && (
+              <div className="mb-6 bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-amber-900">
+                  <strong>Falta criar as tabelas no Supabase:</strong> abra o SQL Editor do projeto e execute o arquivo{' '}
+                  <code className="font-mono font-bold">supabase/schema.sql</code> para ativar a persistência em nuvem.
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href="https://supabase.com/dashboard/project/afoxfonyszwikqxwpygw/sql/new"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition"
+                  >
+                    Abrir SQL Editor
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void refreshCloudData()}
+                    className="px-3 py-1.5 rounded-xl border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 transition"
+                  >
+                    Recarregar
+                  </button>
+                </div>
+              </div>
+            )}
+            {children}
+          </main>
         </div>
       </div>
 

@@ -30,10 +30,36 @@ import {
   getMonthKeyFromDate,
   uid,
 } from '../utils/format';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  cloudCreateWorkspace,
+  cloudDeleteCard,
+  cloudDeleteDebt,
+  cloudDeleteGoal,
+  cloudDeleteInvestment,
+  cloudDeleteThirdParty,
+  cloudDeleteTransaction,
+  cloudDeleteWorkspace,
+  cloudInsertCard,
+  cloudInsertDebt,
+  cloudInsertGoal,
+  cloudInsertInvestment,
+  cloudInsertThirdParty,
+  cloudInsertTransactions,
+  cloudUpdateDebt,
+  cloudUpdateGoalAmount,
+  cloudUpdateInvestment,
+  cloudUpdateProfile,
+  cloudUpdateThirdParty,
+  cloudUpdateTransaction,
+  cloudUpdateWorkspace,
+  fetchAllCloudData,
+} from '../lib/supabaseRepository';
 
 const STORAGE_KEY = 'uny_finance_state_v2';
 
 export type AuthStep = 'LOGIN' | 'TWO_FACTOR' | 'AUTHENTICATED';
+export type StorageMode = 'SUPABASE' | 'LOCAL';
 
 interface AddTransactionInput {
   title: string;
@@ -62,20 +88,29 @@ interface UnyContextValue {
   userWorkspaces: Workspace[];
   effectiveRole: Role;
   activeTheme: 'light' | 'dark';
+  storageMode: StorageMode;
+  cloudSchemaMissing: boolean;
+  cloudSyncing: boolean;
   telegramAwaitingPassword: boolean;
   telegramConsultationUnlocked: boolean;
+
+  setStorageMode: (mode: StorageMode) => void;
+  refreshCloudData: () => Promise<void>;
 
   // Theme per workspace (light / dark)
   setWorkspaceTheme: (theme: 'light' | 'dark', workspaceId?: string) => void;
   toggleActiveTheme: () => void;
 
   // Real Auth & Registration
-  startLogin: (email: string, password: string) => { ok: boolean; error?: string };
+  startLogin: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   registerAccount: (input: {
     name: string;
     email: string;
     password: string;
-  }) => { ok: boolean; error?: string };
+  }) => Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }>;
   verifyTwoFactor: (code: string) => { ok: boolean; error?: string };
   logout: () => void;
 
@@ -246,6 +281,11 @@ function loadState(): UnyState {
 }
 
 export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [storageMode, setStorageModeState] = useState<StorageMode>(() =>
+    isSupabaseConfigured ? 'SUPABASE' : 'LOCAL'
+  );
+  const [cloudSchemaMissing, setCloudSchemaMissing] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
   const [state, setState] = useState<UnyState>(() => loadState());
   const [authStep, setAuthStep] = useState<AuthStep>('LOGIN');
   const [pendingUserId, setPendingUserId] = useState<string | null>(null);
@@ -262,13 +302,137 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  const isCloud = storageMode === 'SUPABASE' && isSupabaseConfigured && Boolean(supabase);
+
+  const setStorageMode = (mode: StorageMode) => {
+    setStorageModeState(mode);
+    setCloudSchemaMissing(false);
+    if (mode === 'LOCAL') {
+      setState(loadState());
+    }
+  };
+
+  const hydrateFromSupabase = async (userId: string, userEmail: string, userName: string) => {
+    setCloudSyncing(true);
+    try {
+      const res = await fetchAllCloudData(userId, userEmail, userName);
+      if (res.schemaMissing) {
+        setCloudSchemaMissing(true);
+        // Keep user authenticated in-memory with an empty temporary workspace so they see the SQL Editor banner
+        const fallbackWsId = uid('ws');
+        const today = new Date().toISOString().slice(0, 10);
+        setState((prev) => ({
+          ...prev,
+          users: [
+            {
+              id: userId,
+              name: userName || userEmail.split('@')[0],
+              email: userEmail,
+              passwordDemo: '',
+              avatarInitials: makeInitials(userName || userEmail),
+              avatarColor: 'bg-slate-900 text-white',
+              isSuperAdmin: false,
+              twoFactorEnabled: false,
+              twoFactorSecret: 'JBSW Y3DP EHPK 3PXP',
+              twoFactorBackupCodes: generateBackupCodes(),
+              telegramLinked: false,
+              telegramPairCode: generatePairCode(),
+            },
+          ],
+          workspaces: [
+            {
+              id: fallbackWsId,
+              name: `Casa de ${(userName || userEmail.split('@')[0]).split(' ')[0]}`,
+              type: 'HOUSE',
+              currency: 'BRL',
+              createdAt: today,
+              description: 'Aguardando execução de supabase/schema.sql',
+              plan: 'FREE',
+              status: 'ACTIVE',
+              theme: 'light',
+              members: [{ userId, role: 'ADMIN', joinedAt: today }],
+            },
+          ],
+          transactions: [],
+          cards: [],
+          thirdParties: [],
+          debts: [],
+          goals: [],
+          investments: [],
+          telegramMessages: [],
+          activeWorkspaceId: fallbackWsId,
+        }));
+        return { ok: true, schemaMissing: true };
+      }
+
+      if (!res.ok || !res.data) {
+        return { ok: false, error: res.error ?? 'Erro ao carregar dados do Supabase.' };
+      }
+
+      setCloudSchemaMissing(false);
+      const data = res.data;
+      setState((prev) => ({
+        ...prev,
+        users: data.users,
+        workspaces: data.workspaces,
+        transactions: data.transactions,
+        cards: data.cards,
+        thirdParties: data.thirdParties,
+        debts: data.debts,
+        goals: data.goals,
+        investments: data.investments,
+        telegramMessages: data.telegramMessages,
+        debtMonthlyBudgetByWorkspace: data.debtMonthlyBudgetByWorkspace,
+        activeWorkspaceId: data.workspaces[0]?.id ?? prev.activeWorkspaceId,
+      }));
+      return { ok: true, schemaMissing: false };
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const refreshCloudData = async () => {
+    if (!supabase || storageMode !== 'SUPABASE') return;
+    const { data } = await supabase.auth.getUser();
+    if (data.user) {
+      const name =
+        typeof data.user.user_metadata?.name === 'string'
+          ? data.user.user_metadata.name
+          : data.user.email?.split('@')[0] ?? 'Usuário';
+      await hydrateFromSupabase(data.user.id, data.user.email ?? '', name);
+    }
+  };
+
+  // Restore active Supabase session automatically on page load
   useEffect(() => {
+    if (!supabase || storageMode !== 'SUPABASE') return;
+    let active = true;
+    void supabase.auth.getSession().then(async ({ data }) => {
+      if (!active || !data.session?.user) return;
+      const u = data.session.user;
+      const name =
+        typeof u.user_metadata?.name === 'string'
+          ? u.user_metadata.name
+          : u.email?.split('@')[0] ?? 'Usuário';
+      await hydrateFromSupabase(u.id, u.email ?? '', name);
+      if (active) {
+        setCurrentUserId(u.id);
+        setAuthStep('AUTHENTICATED');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [storageMode]);
+
+  useEffect(() => {
+    if (storageMode !== 'LOCAL') return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // Ignore storage errors
     }
-  }, [state]);
+  }, [state, storageMode]);
 
   const pendingUser = useMemo(
     () => state.users.find((u) => u.id === pendingUserId) ?? null,
@@ -333,6 +497,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ws.id === targetId ? { ...ws, theme } : ws
         ),
       }));
+      if (isCloud && !cloudSchemaMissing) {
+        void cloudUpdateWorkspace(targetId, { theme });
+      }
     } else {
       setFallbackTheme(theme);
       try {
@@ -392,10 +559,35 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   // =========================================================
-  // AUTH & REGISTRATION
+  // AUTH & REGISTRATION (SUPABASE CLOUD + LOCAL DEMO FALLBACK)
   // =========================================================
-  const startLogin = (email: string, password: string) => {
+  const startLogin = async (email: string, password: string) => {
     const normalized = email.trim().toLowerCase();
+
+    if (isCloud && supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalized,
+        password,
+      });
+      if (error || !data.user) {
+        return {
+          ok: false,
+          error: error?.message || 'Credenciais inválidas no Supabase Auth.',
+        };
+      }
+      const name =
+        typeof data.user.user_metadata?.name === 'string'
+          ? data.user.user_metadata.name
+          : normalized.split('@')[0];
+      const hydrated = await hydrateFromSupabase(data.user.id, normalized, name);
+      if (!hydrated.ok) {
+        return { ok: false, error: hydrated.error };
+      }
+      setPendingUserId(data.user.id);
+      setAuthStep('TWO_FACTOR');
+      return { ok: true };
+    }
+
     const user = state.users.find((u) => u.email.toLowerCase() === normalized);
     if (!user) {
       return { ok: false, error: 'Nenhuma conta encontrada com este e-mail.' };
@@ -408,12 +600,36 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
-  const registerAccount = (input: { name: string; email: string; password: string }) => {
+  const registerAccount = async (input: { name: string; email: string; password: string }) => {
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
-    if (!cleanName || !cleanEmail || input.password.length < 4) {
-      return { ok: false, error: 'Preencha nome, e-mail válido e senha (mínimo 4 caracteres).' };
+    if (!cleanName || !cleanEmail || input.password.length < 6) {
+      return {
+        ok: false,
+        error: 'Preencha nome, e-mail válido e senha (mínimo 6 caracteres).',
+      };
     }
+
+    if (isCloud && supabase) {
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password: input.password,
+        options: {
+          data: { name: cleanName },
+        },
+      });
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+      if (!data.session || !data.user) {
+        return { ok: true, needsEmailConfirmation: true };
+      }
+      await hydrateFromSupabase(data.user.id, cleanEmail, cleanName);
+      setPendingUserId(data.user.id);
+      setAuthStep('TWO_FACTOR');
+      return { ok: true };
+    }
+
     if (state.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
       return { ok: false, error: 'Já existe uma conta cadastrada com este e-mail.' };
     }
@@ -493,6 +709,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    if (isCloud && supabase) {
+      void supabase.auth.signOut();
+    }
     setCurrentUserId(null);
     setPendingUserId(null);
     setTelegramAwaitingPassword(false);
@@ -526,16 +745,22 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : u
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateProfile(currentUser.id, { name: cleanName, email: cleanEmail });
+    }
     return { ok: true };
   };
 
   const changeUserPassword = (currentPassword: string, newPassword: string) => {
     if (!currentUser) return { ok: false, error: 'Usuário não autenticado.' };
-    if (currentUser.passwordDemo !== currentPassword) {
+    if (!isCloud && currentUser.passwordDemo !== currentPassword) {
       return { ok: false, error: 'A senha atual informada está incorreta.' };
     }
-    if (newPassword.length < 4) {
-      return { ok: false, error: 'A nova senha deve ter pelo menos 4 caracteres.' };
+    if (newPassword.length < 6) {
+      return { ok: false, error: 'A nova senha deve ter pelo menos 6 caracteres.' };
+    }
+    if (isCloud && supabase) {
+      void supabase.auth.updateUser({ password: newPassword });
     }
     setState((prev) => ({
       ...prev,
@@ -648,6 +873,18 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ],
       };
     });
+
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudCreateWorkspace({
+        id: newWsId,
+        name: name.trim(),
+        type,
+        description:
+          description?.trim() ||
+          (type === 'HOUSE' ? 'Ambiente residencial' : 'Ambiente empresarial'),
+        createdBy: currentUser.id,
+      });
+    }
   };
 
   const updateWorkspace = (
@@ -658,6 +895,12 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? { ...ws, ...patch } : ws)),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateWorkspace(workspaceId, {
+        name: patch.name,
+        description: patch.description,
+      });
+    }
   };
 
   const deleteWorkspace = (workspaceId: string) => {
@@ -681,6 +924,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       investments: prev.investments.filter((i) => i.workspaceId !== workspaceId),
       activeWorkspaceId: nextWs ? nextWs.id : prev.activeWorkspaceId,
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteWorkspace(workspaceId);
+    }
     return { ok: true };
   };
 
@@ -1030,7 +1276,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const instDate = addMonthsToDate(input.date, i - 1);
         const instMonth = getMonthKeyFromDate(instDate);
         created.push({
-          id: `${groupId}-p${i}`,
+          id: uid('tx'),
           workspaceId: activeWorkspace.id,
           title: input.title.trim(),
           amount: perInstallment,
@@ -1057,24 +1303,31 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       transactions: [...created, ...prev.transactions],
     }));
 
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertTransactions(created);
+    }
+
     return created;
   };
 
   const toggleTransactionStatus = (transactionId: string) => {
+    const existing = state.transactions.find((t) => t.id === transactionId);
+    const nextStatus = existing?.status === 'PAID' ? 'PENDING' : 'PAID';
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
-        t.id === transactionId
-          ? { ...t, status: t.status === 'PAID' ? 'PENDING' : 'PAID' }
-          : t
+        t.id === transactionId ? { ...t, status: nextStatus } : t
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateTransaction(transactionId, { status: nextStatus });
+    }
   };
 
   const deleteTransaction = (transactionId: string, deleteEntireGroup = false) => {
+    const target = state.transactions.find((t) => t.id === transactionId);
+    if (!target) return;
     setState((prev) => {
-      const target = prev.transactions.find((t) => t.id === transactionId);
-      if (!target) return prev;
       if (deleteEntireGroup && target.installmentGroupId) {
         return {
           ...prev,
@@ -1088,9 +1341,16 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         transactions: prev.transactions.filter((t) => t.id !== transactionId),
       };
     });
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteTransaction(
+        transactionId,
+        deleteEntireGroup ? target.installmentGroupId : undefined
+      );
+    }
   };
 
   const updateApprovalStatus = (transactionId: string, status: ApprovalStatus) => {
+    const nextTxStatus: Transaction['status'] = status === 'APPROVED' ? 'PAID' : 'PENDING';
     setState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((t) =>
@@ -1098,11 +1358,17 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? {
               ...t,
               approvalStatus: status,
-              status: status === 'APPROVED' ? 'PAID' : 'PENDING',
+              status: nextTxStatus,
             }
           : t
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateTransaction(transactionId, {
+        approval_status: status,
+        status: nextTxStatus,
+      });
+    }
   };
 
   // Cards CRUD
@@ -1115,6 +1381,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       holderUserId: currentUser?.id ?? 'u-fernando',
     };
     setState((prev) => ({ ...prev, cards: [...prev.cards, newCard] }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertCard(newCard);
+    }
   };
 
   const deleteCard = (cardId: string) => {
@@ -1122,6 +1391,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       cards: prev.cards.filter((c) => c.id !== cardId),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteCard(cardId);
+    }
   };
 
   // Third Parties CRUD
@@ -1138,55 +1410,86 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'OPEN',
     };
     setState((prev) => ({ ...prev, thirdParties: [newItem, ...prev.thirdParties] }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertThirdParty(newItem);
+    }
   };
 
   const settleThirdParty = (id: string, amountPaid: number) => {
+    const existing = state.thirdParties.find((tp) => tp.id === id);
+    if (!existing) return;
+    const nextSettledRaw = Math.min(
+      existing.totalAmount,
+      existing.settledAmount + Math.max(0, amountPaid)
+    );
+    const nextStatus: ThirdPartySettlement['status'] =
+      nextSettledRaw >= existing.totalAmount - 0.01
+        ? 'SETTLED'
+        : nextSettledRaw > 0
+          ? 'PARTIAL'
+          : 'OPEN';
+    const nextSettled = nextStatus === 'SETTLED' ? existing.totalAmount : nextSettledRaw;
+    const nextPaidInst =
+      existing.totalInstallments && nextStatus === 'SETTLED'
+        ? existing.totalInstallments
+        : existing.paidInstallments;
+
     setState((prev) => ({
       ...prev,
-      thirdParties: prev.thirdParties.map((tp) => {
-        if (tp.id !== id) return tp;
-        const nextSettled = Math.min(tp.totalAmount, tp.settledAmount + Math.max(0, amountPaid));
-        const nextStatus =
-          nextSettled >= tp.totalAmount - 0.01
-            ? 'SETTLED'
-            : nextSettled > 0
-              ? 'PARTIAL'
-              : 'OPEN';
-        const nextPaidInst =
-          tp.totalInstallments && nextStatus === 'SETTLED'
-            ? tp.totalInstallments
-            : tp.paidInstallments;
-        return {
-          ...tp,
-          settledAmount: nextStatus === 'SETTLED' ? tp.totalAmount : nextSettled,
-          paidInstallments: nextPaidInst,
-          status: nextStatus,
-        };
-      }),
+      thirdParties: prev.thirdParties.map((tp) =>
+        tp.id === id
+          ? {
+              ...tp,
+              settledAmount: nextSettled,
+              paidInstallments: nextPaidInst,
+              status: nextStatus,
+            }
+          : tp
+      ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateThirdParty(id, {
+        settled_amount: nextSettled,
+        status: nextStatus,
+        paid_installments: nextPaidInst,
+      });
+    }
   };
 
   const payThirdPartyInstallment = (id: string) => {
+    const existing = state.thirdParties.find((tp) => tp.id === id);
+    if (!existing) return;
+    const totalInst = existing.totalInstallments ?? 1;
+    const currentPaid = existing.paidInstallments ?? 0;
+    const nextPaid = Math.min(totalInst, currentPaid + 1);
+    const installmentValue = existing.totalAmount / totalInst;
+    const nextSettled =
+      nextPaid >= totalInst
+        ? existing.totalAmount
+        : Math.min(existing.totalAmount, Number((existing.settledAmount + installmentValue).toFixed(2)));
+    const nextStatus: ThirdPartySettlement['status'] =
+      nextPaid >= totalInst ? 'SETTLED' : 'PARTIAL';
+
     setState((prev) => ({
       ...prev,
-      thirdParties: prev.thirdParties.map((tp) => {
-        if (tp.id !== id) return tp;
-        const totalInst = tp.totalInstallments ?? 1;
-        const currentPaid = tp.paidInstallments ?? 0;
-        const nextPaid = Math.min(totalInst, currentPaid + 1);
-        const installmentValue = tp.totalAmount / totalInst;
-        const nextSettled =
-          nextPaid >= totalInst
-            ? tp.totalAmount
-            : Math.min(tp.totalAmount, Number((tp.settledAmount + installmentValue).toFixed(2)));
-        return {
-          ...tp,
-          paidInstallments: nextPaid,
-          settledAmount: nextSettled,
-          status: nextPaid >= totalInst ? 'SETTLED' : 'PARTIAL',
-        };
-      }),
+      thirdParties: prev.thirdParties.map((tp) =>
+        tp.id === id
+          ? {
+              ...tp,
+              paidInstallments: nextPaid,
+              settledAmount: nextSettled,
+              status: nextStatus,
+            }
+          : tp
+      ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateThirdParty(id, {
+        paid_installments: nextPaid,
+        settled_amount: nextSettled,
+        status: nextStatus,
+      });
+    }
   };
 
   const deleteThirdParty = (id: string) => {
@@ -1194,6 +1497,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       thirdParties: prev.thirdParties.filter((t) => t.id !== id),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteThirdParty(id);
+    }
   };
 
   // Debts CRUD + Reorder + Monthly Budget
@@ -1208,6 +1514,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       priorityOrder: maxOrder + 1,
     };
     setState((prev) => ({ ...prev, debts: [...prev.debts, newDebt] }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertDebt(newDebt);
+    }
   };
 
   const reorderDebt = (debtId: string, direction: 'UP' | 'DOWN') => {
@@ -1228,48 +1537,59 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         orderMap.has(d.id) ? { ...d, priorityOrder: orderMap.get(d.id)! } : d
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      orderMap.forEach((order, id) => {
+        void cloudUpdateDebt(id, { priority_order: order });
+      });
+    }
   };
 
   const setDebtMonthlyBudget = (amount: number) => {
     if (!activeWorkspace) return;
+    const safe = Math.max(100, amount);
     setState((prev) => ({
       ...prev,
       debtMonthlyBudgetByWorkspace: {
         ...prev.debtMonthlyBudgetByWorkspace,
-        [activeWorkspace.id]: Math.max(100, amount),
+        [activeWorkspace.id]: safe,
       },
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateWorkspace(activeWorkspace.id, { debt_monthly_budget: safe });
+    }
   };
 
   const payOffDebt = (debtId: string, paidAmount: number) => {
     if (!activeWorkspace) return;
     const debt = state.debts.find((d) => d.id === debtId);
     if (!debt) return;
+    const payoffTx: Transaction = {
+      id: uid('tx'),
+      workspaceId: activeWorkspace.id,
+      title: `Quitação de Dívida: ${debt.creditor}`,
+      amount: paidAmount,
+      type: 'EXPENSE',
+      frequency: 'VARIABLE',
+      category: 'Quitação de Dívida',
+      date: `${state.selectedMonth}-25`,
+      monthKey: state.selectedMonth,
+      status: 'PAID',
+      paymentMethod: 'PIX',
+      createdByUserId: currentUser?.id ?? 'u-fernando',
+      notes: `Economia obtida: ${formatBRL(Math.max(0, debt.currentBalance - paidAmount))}`,
+      source: 'WEB',
+    };
     setState((prev) => ({
       ...prev,
       debts: prev.debts.map((d) =>
         d.id === debtId ? { ...d, status: 'PAID_OFF', discountOfferAmount: paidAmount } : d
       ),
-      transactions: [
-        {
-          id: uid('tx'),
-          workspaceId: activeWorkspace.id,
-          title: `Quitação de Dívida: ${debt.creditor}`,
-          amount: paidAmount,
-          type: 'EXPENSE',
-          frequency: 'VARIABLE',
-          category: 'Quitação de Dívida',
-          date: `${state.selectedMonth}-25`,
-          monthKey: state.selectedMonth,
-          status: 'PAID',
-          paymentMethod: 'PIX',
-          createdByUserId: currentUser?.id ?? 'u-fernando',
-          notes: `Economia obtida: ${formatBRL(Math.max(0, debt.currentBalance - paidAmount))}`,
-          source: 'WEB',
-        },
-        ...prev.transactions,
-      ],
+      transactions: [payoffTx, ...prev.transactions],
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateDebt(debtId, { status: 'PAID_OFF', discount_offer_amount: paidAmount });
+      void cloudInsertTransactions([payoffTx]);
+    }
   };
 
   const deleteDebt = (debtId: string) => {
@@ -1277,6 +1597,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       debts: prev.debts.filter((d) => d.id !== debtId),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteDebt(debtId);
+    }
   };
 
   // Goals CRUD
@@ -1288,17 +1611,24 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       workspaceId: activeWorkspace.id,
     };
     setState((prev) => ({ ...prev, goals: [newGoal, ...prev.goals] }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertGoal(newGoal);
+    }
   };
 
   const contributeToGoal = (goalId: string, amount: number) => {
+    const existing = state.goals.find((g) => g.id === goalId);
+    if (!existing) return;
+    const nextAmount = Math.min(existing.targetAmount, existing.currentAmount + Math.max(0, amount));
     setState((prev) => ({
       ...prev,
       goals: prev.goals.map((g) =>
-        g.id === goalId
-          ? { ...g, currentAmount: Math.min(g.targetAmount, g.currentAmount + Math.max(0, amount)) }
-          : g
+        g.id === goalId ? { ...g, currentAmount: nextAmount } : g
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateGoalAmount(goalId, nextAmount);
+    }
   };
 
   const deleteGoal = (goalId: string) => {
@@ -1306,6 +1636,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       goals: prev.goals.filter((g) => g.id !== goalId),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteGoal(goalId);
+    }
   };
 
   // Investments CRUD
@@ -1317,21 +1650,31 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       workspaceId: activeWorkspace.id,
     };
     setState((prev) => ({ ...prev, investments: [newInv, ...prev.investments] }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertInvestment(newInv);
+    }
   };
 
   const addInvestmentContribution = (invId: string, amount: number) => {
+    const existing = state.investments.find((i) => i.id === invId);
+    if (!existing) return;
+    const nextInvested = existing.investedAmount + amount;
+    const nextCurrent = existing.currentValue + amount;
     setState((prev) => ({
       ...prev,
       investments: prev.investments.map((i) =>
         i.id === invId
           ? {
               ...i,
-              investedAmount: i.investedAmount + amount,
-              currentValue: i.currentValue + amount,
+              investedAmount: nextInvested,
+              currentValue: nextCurrent,
             }
           : i
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateInvestment(invId, nextInvested, nextCurrent);
+    }
   };
 
   const deleteInvestment = (invId: string) => {
@@ -1339,6 +1682,9 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       investments: prev.investments.filter((i) => i.id !== invId),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudDeleteInvestment(invId);
+    }
   };
 
   // =========================================================
@@ -1346,12 +1692,16 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // =========================================================
   const toggleTwoFactor = () => {
     if (!currentUser) return;
+    const nextVal = !currentUser.twoFactorEnabled;
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, twoFactorEnabled: !u.twoFactorEnabled } : u
+        u.id === currentUser.id ? { ...u, twoFactorEnabled: nextVal } : u
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateProfile(currentUser.id, { two_factor_enabled: nextVal });
+    }
   };
 
   const regenerateBackupCodes = () => {
@@ -1366,30 +1716,42 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const regenerateTelegramCode = () => {
     if (!currentUser) return;
+    const nextCode = generatePairCode();
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, telegramPairCode: generatePairCode() } : u
+        u.id === currentUser.id ? { ...u, telegramPairCode: nextCode } : u
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateProfile(currentUser.id, { telegram_pair_code: nextCode });
+    }
   };
 
   const toggleTelegramLink = (handle?: string) => {
     if (!currentUser) return;
+    const nextLinked = !currentUser.telegramLinked;
+    const nextHandle = nextLinked
+      ? handle || `@${currentUser.name.toLowerCase().replace(/\s+/g, '_')}_uny`
+      : undefined;
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
         u.id === currentUser.id
           ? {
               ...u,
-              telegramLinked: !u.telegramLinked,
-              telegramHandle: !u.telegramLinked
-                ? handle || `@${u.name.toLowerCase().replace(/\s+/g, '_')}_uny`
-                : undefined,
+              telegramLinked: nextLinked,
+              telegramHandle: nextHandle,
             }
           : u
       ),
     }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudUpdateProfile(currentUser.id, {
+        telegram_linked: nextLinked,
+        telegram_handle: nextHandle ?? null,
+      });
+    }
   };
 
   const sendTelegramBotCommand = (rawText: string) => {
@@ -1691,8 +2053,13 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     userWorkspaces,
     effectiveRole,
     activeTheme,
+    storageMode,
+    cloudSchemaMissing,
+    cloudSyncing,
     telegramAwaitingPassword,
     telegramConsultationUnlocked,
+    setStorageMode,
+    refreshCloudData,
     setWorkspaceTheme,
     toggleActiveTheme,
     startLogin,

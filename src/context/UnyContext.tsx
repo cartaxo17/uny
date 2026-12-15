@@ -492,6 +492,44 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const activeWsId = activeWorkspace?.id ?? '__none__';
 
+  // Real-time sync for Telegram webhook updates (messages & transactions)
+  useEffect(() => {
+    if (!supabase || !isCloud || authStep !== 'AUTHENTICATED' || cloudSchemaMissing || !activeWorkspace) {
+      return;
+    }
+    const channel = supabase
+      .channel(`uny-realtime-${activeWorkspace.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'telegram_messages',
+          filter: `workspace_id=eq.${activeWorkspace.id}`,
+        },
+        () => {
+          void refreshCloudData();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'transactions',
+          filter: `workspace_id=eq.${activeWorkspace.id}`,
+        },
+        () => {
+          void refreshCloudData();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase?.removeChannel(channel);
+    };
+  }, [isCloud, authStep, cloudSchemaMissing, activeWorkspace?.id]);
+
   const activeTheme: 'light' | 'dark' = useMemo(() => {
     if (authStep === 'AUTHENTICATED' && activeWorkspace) {
       return activeWorkspace.theme ?? 'light';

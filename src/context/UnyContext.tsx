@@ -652,6 +652,27 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.debtMonthlyBudgetByWorkspace, activeWsId]
   );
 
+  const translateSupabaseAuthError = (rawMessage?: string): string => {
+    const msg = (rawMessage ?? '').trim();
+    if (!msg) return 'Erro ao autenticar no Supabase.';
+    if (/database error saving new user/i.test(msg)) {
+      return 'Erro no trigger do banco ao criar usuário. Execute a migration de correção (supabase/migrations/20261215190000_fix_signup_trigger_and_rls.sql) no SQL Editor do Supabase e tente novamente.';
+    }
+    if (/invalid login credentials/i.test(msg)) {
+      return 'E-mail ou senha incorretos.';
+    }
+    if (/email not confirmed/i.test(msg)) {
+      return 'Seu e-mail ainda não foi confirmado. Verifique sua caixa de entrada (ou spam) e clique no link de confirmação.';
+    }
+    if (/user already registered/i.test(msg)) {
+      return 'Já existe uma conta cadastrada com este e-mail. Tente fazer login.';
+    }
+    if (/rate limit|too many requests|for security purposes/i.test(msg)) {
+      return 'Limite temporário de envio de e-mails atingido no Supabase. Aguarde alguns minutos e tente novamente.';
+    }
+    return msg;
+  };
+
   // =========================================================
   // AUTH & REGISTRATION (ZERO TRUST + RATE LIMIT + SANITIZATION)
   // =========================================================
@@ -678,7 +699,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         recordRateLimitAttempt(`login:${normalized}`);
         return {
           ok: false,
-          error: error?.message || 'Credenciais inválidas no Supabase Auth.',
+          error: translateSupabaseAuthError(error?.message),
         };
       }
       resetRateLimit(`login:${normalized}`);
@@ -746,7 +767,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       });
       if (error) {
-        return { ok: false, error: error.message };
+        return { ok: false, error: translateSupabaseAuthError(error.message) };
       }
       if (!data.session || !data.user) {
         return { ok: true, needsEmailConfirmation: true };

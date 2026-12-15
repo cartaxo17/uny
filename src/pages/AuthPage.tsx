@@ -240,6 +240,7 @@ export const AuthPage: React.FC = () => {
                   onClick={() => {
                     setMode('LOGIN');
                     setError(null);
+                    setInfoMessage(null);
                   }}
                   className={`py-2 rounded-lg text-xs font-bold transition ${
                     mode === 'LOGIN'
@@ -254,6 +255,7 @@ export const AuthPage: React.FC = () => {
                   onClick={() => {
                     setMode('REGISTER');
                     setError(null);
+                    setInfoMessage(null);
                   }}
                   className={`py-2 rounded-lg text-xs font-bold transition ${
                     mode === 'REGISTER'
@@ -468,10 +470,17 @@ export const AuthPage: React.FC = () => {
 
                     <button
                       type="submit"
-                      className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition shadow-sm"
+                      disabled={submitting}
+                      className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-60 transition shadow-sm"
                     >
-                      <UserPlus className="w-4 h-4" />
-                      Criar Conta e Configurar 2FA
+                      {submitting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <>
+                          <UserPlus className="w-4 h-4" />
+                          Criar Conta e Configurar 2FA
+                        </>
+                      )}
                     </button>
                   </form>
                 </>

@@ -189,8 +189,8 @@ export const Layout: React.FC<LayoutProps> = ({
                   </>
                 ) : (
                   <>
-                    <Database className="w-3 h-3 text-amber-500" />
-                    <span>Modo Demo Local</span>
+                    <Database className="w-3 h-3 text-slate-400" />
+                    <span>Armazenamento Local</span>
                   </>
                 )}
               </div>

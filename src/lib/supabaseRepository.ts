@@ -173,7 +173,6 @@ function mapProfile(row: DbProfile): User {
     id: row.id,
     name: row.name,
     email: row.email,
-    passwordDemo: '',
     avatarInitials: row.avatar_initials || 'UN',
     avatarColor: row.avatar_color || 'bg-slate-900 text-white',
     isSuperAdmin: Boolean(row.is_super_admin),

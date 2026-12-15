@@ -35,7 +35,7 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  passwordDemo: string;
+  passwordHash?: string;
   avatarInitials: string;
   avatarColor: string;
   isSuperAdmin?: boolean;

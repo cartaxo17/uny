@@ -9,7 +9,6 @@ import {
   Moon,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Sun,
   Trash2,
@@ -90,7 +89,6 @@ export const SettingsPage: React.FC = () => {
     removeWorkspaceMember,
     updateWorkspace,
     deleteWorkspace,
-    resetDemoData,
   } = useUny();
 
   const [tab, setTab] = useState<SettingsTab>('profile');
@@ -110,7 +108,7 @@ export const SettingsPage: React.FC = () => {
   const [selectedExistingUserId, setSelectedExistingUserId] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
-  const [invitePassword, setInvitePassword] = useState('123456');
+  const [invitePassword, setInvitePassword] = useState('');
   const [inviteRole, setInviteRole] = useState<WorkspaceRole>('HOUSE_MEMBER');
   const [inviteAllowance, setInviteAllowance] = useState('250');
 
@@ -203,7 +201,7 @@ export const SettingsPage: React.FC = () => {
       else {
         setInviteName('');
         setInviteEmail('');
-        setInvitePassword('123456');
+        setInvitePassword('');
         notify('Novo usuário criado e vinculado ao ambiente! Ele já pode fazer login.');
       }
     }
@@ -885,57 +883,33 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-6 flex flex-col justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-bold text-amber-950">Resetar Dados Iniciais</h3>
-                <p className="text-xs text-amber-800 mt-1">
-                  Restaura o armazenamento local para os dados iniciais de demonstração.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm('Deseja restaurar todos os dados iniciais?')) {
-                    resetDemoData();
-                    notify('Dados restaurados com sucesso!');
-                  }
-                }}
-                className="self-start inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Resetar Dados Demo
-              </button>
+          <div className="bg-rose-50/60 rounded-2xl border border-rose-200 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-bold text-rose-950">Excluir Ambiente Ativo</h3>
+              <p className="text-xs text-rose-800 mt-1">
+                {isAdmin
+                  ? 'Remove permanentemente este ambiente e todos os dados vinculados.'
+                  : 'Apenas Administradores podem excluir um ambiente.'}
+              </p>
             </div>
-
-            <div className="bg-rose-50/60 rounded-2xl border border-rose-200 p-6 flex flex-col justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-bold text-rose-950">Excluir Ambiente Ativo</h3>
-                <p className="text-xs text-rose-800 mt-1">
-                  {isAdmin
-                    ? 'Remove permanentemente este ambiente e todos os dados vinculados.'
-                    : 'Apenas Administradores podem excluir um ambiente.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={!isAdmin}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Tem certeza que deseja excluir o ambiente "${activeWorkspace.name}"?`
-                    )
-                  ) {
-                    const res = deleteWorkspace(activeWorkspace.id);
-                    if (!res.ok && res.error) notify(res.error, 'err');
-                  }
-                }}
-                className="self-start inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 transition disabled:opacity-40"
-              >
-                <Trash2 className="w-4 h-4" />
-                Excluir Ambiente
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={!isAdmin}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Tem certeza que deseja excluir o ambiente "${activeWorkspace.name}"?`
+                  )
+                ) {
+                  const res = deleteWorkspace(activeWorkspace.id);
+                  if (!res.ok && res.error) notify(res.error, 'err');
+                }
+              }}
+              className="self-start sm:self-center inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 transition disabled:opacity-40 shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              Excluir Ambiente
+            </button>
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-export const CURRENT_MONTH_KEY = '2026-11';
+export const CURRENT_MONTH_KEY = new Date().toISOString().slice(0, 7);
 
 export function formatBRL(value: number): string {
   const safe = Number.isFinite(value) ? value : 0;

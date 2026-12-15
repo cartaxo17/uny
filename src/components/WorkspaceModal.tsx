@@ -26,7 +26,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({ open, onClose })
   const [selectedUserId, setSelectedUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
-  const [newUserPassword, setNewUserPassword] = useState('123456');
+  const [newUserPassword, setNewUserPassword] = useState('');
   const [memberRole, setMemberRole] = useState<WorkspaceRole>('HOUSE_MEMBER');
   const [monthlyAllowance, setMonthlyAllowance] = useState('250');
 
@@ -72,7 +72,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({ open, onClose })
       ]);
       setNewUserName('');
       setNewUserEmail('');
-      setNewUserPassword('123456');
+      setNewUserPassword('');
     }
   };
 

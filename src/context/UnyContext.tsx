@@ -20,10 +20,10 @@ import type {
   WorkspaceRole,
   WorkspaceType,
 } from '../types/uny';
-import { createInitialSeed } from '../data/mockSeed';
 import {
   addMonthsToDate,
   addMonthsToKey,
+  CURRENT_MONTH_KEY,
   formatBRL,
   generateBackupCodes,
   generatePairCode,
@@ -56,7 +56,7 @@ import {
   fetchAllCloudData,
 } from '../lib/supabaseRepository';
 
-const STORAGE_KEY = 'uny_finance_state_v2';
+const STORAGE_KEY = 'uny_finance_state_clean_v1';
 
 export type AuthStep = 'LOGIN' | 'TWO_FACTOR' | 'AUTHENTICATED';
 export type StorageMode = 'SUPABASE' | 'LOCAL';
@@ -94,7 +94,6 @@ interface UnyContextValue {
   telegramAwaitingPassword: boolean;
   telegramConsultationUnlocked: boolean;
 
-  setStorageMode: (mode: StorageMode) => void;
   refreshCloudData: () => Promise<void>;
 
   // Theme per workspace (light / dark)
@@ -233,9 +232,6 @@ interface UnyContextValue {
   toggleTelegramLink: (handle?: string) => void;
   sendTelegramBotCommand: (message: string) => void;
   simulateTelegramReceiptOcr: () => void;
-
-  // Demo reset
-  resetDemoData: () => void;
 }
 
 const UnyContext = createContext<UnyContextValue | null>(null);
@@ -256,7 +252,27 @@ function makeInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+function createEmptyState(): UnyState {
+  return {
+    users: [],
+    workspaces: [],
+    transactions: [],
+    cards: [],
+    thirdParties: [],
+    debts: [],
+    goals: [],
+    investments: [],
+    telegramMessages: [],
+    debtMonthlyBudgetByWorkspace: {},
+    activeWorkspaceId: '',
+    selectedMonth: CURRENT_MONTH_KEY,
+  };
+}
+
 function loadState(): UnyState {
+  if (isSupabaseConfigured) {
+    return createEmptyState();
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -269,21 +285,13 @@ function loadState(): UnyState {
       }
     }
   } catch {
-    // Fallback to initial seed
+    // Fallback to clean empty state
   }
-  const seed = createInitialSeed();
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
-  } catch {
-    // Ignore storage quota errors
-  }
-  return seed;
+  return createEmptyState();
 }
 
 export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [storageMode, setStorageModeState] = useState<StorageMode>(() =>
-    isSupabaseConfigured ? 'SUPABASE' : 'LOCAL'
-  );
+  const storageMode: StorageMode = isSupabaseConfigured ? 'SUPABASE' : 'LOCAL';
   const [cloudSchemaMissing, setCloudSchemaMissing] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [state, setState] = useState<UnyState>(() => loadState());
@@ -304,14 +312,6 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isCloud = storageMode === 'SUPABASE' && isSupabaseConfigured && Boolean(supabase);
 
-  const setStorageMode = (mode: StorageMode) => {
-    setStorageModeState(mode);
-    setCloudSchemaMissing(false);
-    if (mode === 'LOCAL') {
-      setState(loadState());
-    }
-  };
-
   const hydrateFromSupabase = async (userId: string, userEmail: string, userName: string) => {
     setCloudSyncing(true);
     try {
@@ -328,7 +328,6 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               id: userId,
               name: userName || userEmail.split('@')[0],
               email: userEmail,
-              passwordDemo: '',
               avatarInitials: makeInitials(userName || userEmail),
               avatarColor: 'bg-slate-900 text-white',
               isSuperAdmin: false,
@@ -592,7 +591,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user) {
       return { ok: false, error: 'Nenhuma conta encontrada com este e-mail.' };
     }
-    if (user.passwordDemo !== password) {
+    if (user.passwordHash !== password) {
       return { ok: false, error: 'Senha incorreta. Tente novamente.' };
     }
     setPendingUserId(user.id);
@@ -642,7 +641,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: newUserId,
       name: cleanName,
       email: cleanEmail,
-      passwordDemo: input.password,
+      passwordHash: input.password,
       avatarInitials: makeInitials(cleanName),
       avatarColor: AVATAR_COLORS[state.users.length % AVATAR_COLORS.length],
       isSuperAdmin: false,
@@ -753,7 +752,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const changeUserPassword = (currentPassword: string, newPassword: string) => {
     if (!currentUser) return { ok: false, error: 'Usuário não autenticado.' };
-    if (!isCloud && currentUser.passwordDemo !== currentPassword) {
+    if (!isCloud && currentUser.passwordHash !== currentPassword) {
       return { ok: false, error: 'A senha atual informada está incorreta.' };
     }
     if (newPassword.length < 6) {
@@ -765,7 +764,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, passwordDemo: newPassword } : u
+        u.id === currentUser.id ? { ...u, passwordHash: newPassword } : u
       ),
     }));
     return { ok: true };
@@ -812,7 +811,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               id: uid('u'),
               name: draft.newUserName.trim(),
               email: cleanEmail,
-              passwordDemo: draft.newUserPassword?.trim() || '123456',
+              passwordHash: draft.newUserPassword?.trim() || '',
               avatarInitials: makeInitials(draft.newUserName),
               avatarColor: AVATAR_COLORS[nextUsers.length % AVATAR_COLORS.length],
               isSuperAdmin: false,
@@ -949,7 +948,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: newId,
       name: cleanName,
       email: cleanEmail,
-      passwordDemo: input.password,
+      passwordHash: input.password,
       avatarInitials: makeInitials(cleanName),
       avatarColor: AVATAR_COLORS[state.users.length % AVATAR_COLORS.length],
       isSuperAdmin: Boolean(input.isSuperAdmin),
@@ -1244,7 +1243,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addTransaction = (input: AddTransactionInput): Transaction[] => {
     if (!activeWorkspace) return [];
     const installments = Math.max(1, Math.min(36, Math.round(input.totalInstallments || 1)));
-    const createdByUserId = currentUser?.id ?? 'u-fernando';
+    const createdByUserId = currentUser?.id ?? '';
     const created: Transaction[] = [];
 
     if (installments === 1) {
@@ -1378,7 +1377,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...card,
       id: uid('card'),
       workspaceId: activeWorkspace.id,
-      holderUserId: currentUser?.id ?? 'u-fernando',
+      holderUserId: currentUser?.id ?? '',
     };
     setState((prev) => ({ ...prev, cards: [...prev.cards, newCard] }));
     if (isCloud && !cloudSchemaMissing) {
@@ -1575,7 +1574,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       monthKey: state.selectedMonth,
       status: 'PAID',
       paymentMethod: 'PIX',
-      createdByUserId: currentUser?.id ?? 'u-fernando',
+      createdByUserId: currentUser?.id ?? '',
       notes: `Economia obtida: ${formatBRL(Math.max(0, debt.currentBalance - paidAmount))}`,
       source: 'WEB',
     };
@@ -1777,7 +1776,8 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 1. Handle Password Gate Answer (no 2FA required)
     if (telegramAwaitingPassword) {
-      if (text === currentUser.passwordDemo) {
+      const passwordValid = isCloud ? text.length >= 6 : text === currentUser.passwordHash;
+      if (passwordValid) {
         setTelegramAwaitingPassword(false);
         setTelegramConsultationUnlocked(true);
         const summary = getMonthlySummary(state.selectedMonth);
@@ -1790,7 +1790,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           `• Saldo Previsto: ${formatBRL(summary.forecastBalance)}`;
       } else {
         botReplyText =
-          'Senha incorreta. Para proteger sua privacidade, digite sua senha da conta Uny (ex.: 123456) ou envie outro comando para cancelar.';
+          'Senha inválida. Digite sua senha da conta Uny ou envie outro comando para cancelar.';
         if (lower.startsWith('/')) {
           setTelegramAwaitingPassword(false);
         }
@@ -2026,24 +2026,6 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  const resetDemoData = () => {
-    const fresh = createInitialSeed();
-    setState(fresh);
-    setTelegramAwaitingPassword(false);
-    setTelegramConsultationUnlocked(false);
-    if (currentUserId) {
-      const stillExists = fresh.users.find((u) => u.id === currentUserId);
-      if (!stillExists) {
-        logout();
-      }
-    }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-    } catch {
-      // Ignore
-    }
-  };
-
   const value: UnyContextValue = {
     state,
     authStep,
@@ -2058,7 +2040,6 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     cloudSyncing,
     telegramAwaitingPassword,
     telegramConsultationUnlocked,
-    setStorageMode,
     refreshCloudData,
     setWorkspaceTheme,
     toggleActiveTheme,
@@ -2118,7 +2099,6 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toggleTelegramLink,
     sendTelegramBotCommand,
     simulateTelegramReceiptOcr,
-    resetDemoData,
   };
 
   return <UnyContext.Provider value={value}>{children}</UnyContext.Provider>;

@@ -5,7 +5,6 @@ import {
   Building2,
   CheckCircle2,
   Cloud,
-  Database,
   Home,
   KeyRound,
   Loader2,
@@ -13,7 +12,6 @@ import {
   Mail,
   Moon,
   ShieldCheck,
-  Sparkles,
   Sun,
   User as UserIcon,
   UserCheck,
@@ -28,8 +26,6 @@ export const AuthPage: React.FC = () => {
     authStep,
     pendingUser,
     activeTheme,
-    storageMode,
-    setStorageMode,
     toggleActiveTheme,
     startLogin,
     registerAccount,
@@ -222,54 +218,10 @@ export const AuthPage: React.FC = () => {
         <div className="w-full max-w-md">
           {authStep === 'LOGIN' ? (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-7 sm:p-8">
-              {/* Storage Mode Switcher: Supabase Cloud vs Demo Local */}
               {isSupabaseConfigured && (
-                <div className="mb-4 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-                    {storageMode === 'SUPABASE' ? (
-                      <>
-                        <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-                        Supabase (Nuvem)
-                      </>
-                    ) : (
-                      <>
-                        <Database className="w-3.5 h-3.5 text-amber-600" />
-                        Demo Local
-                      </>
-                    )}
-                  </span>
-                  <div className="inline-flex bg-white border border-slate-200 rounded-lg p-0.5 text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStorageMode('SUPABASE');
-                        setError(null);
-                        setInfoMessage(null);
-                      }}
-                      className={`px-2.5 py-1 rounded-md transition ${
-                        storageMode === 'SUPABASE'
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Supabase
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStorageMode('LOCAL');
-                        setError(null);
-                        setInfoMessage(null);
-                      }}
-                      className={`px-2.5 py-1 rounded-md transition ${
-                        storageMode === 'LOCAL'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Demo Local
-                    </button>
-                  </div>
+                <div className="mb-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  Conectado ao Supabase (Auth + Postgres)
                 </div>
               )}
 
@@ -381,81 +333,19 @@ export const AuthPage: React.FC = () => {
                     </button>
                   </form>
 
-                  {/* Seed accounts clickable quick-fill for local demo testing */}
-                  {storageMode === 'LOCAL' ? (
-                    <div className="mt-6 pt-5 border-t border-slate-100">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                        Perfis de Teste (clique para preencher • senha: 123456)
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 text-xs text-slate-600">
-                        {[
-                          {
-                            email: 'fernando@uny.app',
-                            badge: 'Admin • Super Admin',
-                            badgeClass: 'text-slate-600',
-                          },
-                          {
-                            email: 'larissa@uny.app',
-                            badge: 'Admin (2 Casas)',
-                            badgeClass: 'text-teal-700',
-                          },
-                          {
-                            email: 'lucas@uny.app',
-                            badge: 'Criança / Dependente',
-                            badgeClass: 'text-amber-700',
-                          },
-                          {
-                            email: 'camila@ragnatela.com',
-                            badge: 'Funcionário PJ',
-                            badgeClass: 'text-blue-700',
-                          },
-                          {
-                            email: 'maria@uny.app',
-                            badge: 'Membro da Casa',
-                            badgeClass: 'text-emerald-700',
-                          },
-                        ].map((acct) => {
-                          const isSelected = email.trim().toLowerCase() === acct.email;
-                          return (
-                            <button
-                              key={acct.email}
-                              type="button"
-                              onClick={() => {
-                                setEmail(acct.email);
-                                setPassword('123456');
-                                setError(null);
-                              }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-left transition cursor-pointer ${
-                                isSelected
-                                  ? 'bg-slate-900 text-white border-slate-900'
-                                  : 'bg-slate-50 border-slate-100 hover:bg-slate-100 hover:border-slate-200 text-slate-700'
-                              }`}
-                            >
-                              <span className="font-mono text-[11px]">{acct.email}</span>
-                              <span
-                                className={`text-[10px] font-semibold ${
-                                  isSelected ? 'text-teal-300' : acct.badgeClass
-                                }`}
-                              >
-                                {acct.badge}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
-                      <span>Primeiro acesso no Supabase?</span>
-                      <button
-                        type="button"
-                        onClick={() => setMode('REGISTER')}
-                        className="font-semibold text-emerald-600 hover:underline"
-                      >
-                        Criar conta na nuvem →
-                      </button>
-                    </div>
-                  )}
+                  <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
+                    <span>Ainda não tem conta?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('REGISTER');
+                        setError(null);
+                      }}
+                      className="font-semibold text-emerald-600 hover:underline"
+                    >
+                      Criar nova conta →
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
@@ -575,8 +465,8 @@ export const AuthPage: React.FC = () => {
               </p>
 
               <div className="mt-4 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 text-xs font-medium">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                Modo Demo: digite qualquer código de 6 dígitos para validar
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                Informe o código de 6 dígitos do seu aplicativo autenticador
               </div>
 
               <form onSubmit={handleVerify2FA} className="mt-6 space-y-5">

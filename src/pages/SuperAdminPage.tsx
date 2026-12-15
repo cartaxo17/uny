@@ -26,7 +26,7 @@ export const SuperAdminPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
 
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('123456');
+  const [newPassword, setNewPassword] = useState('');
   const [newIsSuperAdmin, setNewIsSuperAdmin] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -61,7 +61,7 @@ export const SuperAdminPage: React.FC<{ embedded?: boolean }> = ({ embedded = fa
     }
     setNewName('');
     setNewEmail('');
-    setNewPassword('123456');
+    setNewPassword('');
     setNewIsSuperAdmin(false);
     setMsg({
       type: 'ok',

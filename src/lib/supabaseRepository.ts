@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import type {
   ApprovalStatus,
+  AuditLogEntry,
   CreditCard,
   Debt,
   Goal,
@@ -155,6 +156,19 @@ interface DbTelegramMessage {
   created_at: string;
 }
 
+interface DbAuditLog {
+  id: string;
+  workspace_id: string | null;
+  actor_user_id: string;
+  actor_name: string;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  metadata: Record<string, string | number | boolean> | null;
+  created_at: string;
+}
+
 export interface HydratedCloudData {
   users: User[];
   workspaces: Workspace[];
@@ -165,6 +179,7 @@ export interface HydratedCloudData {
   goals: Goal[];
   investments: Investment[];
   telegramMessages: TelegramMessage[];
+  auditLogs: AuditLogEntry[];
   debtMonthlyBudgetByWorkspace: Record<string, number>;
 }
 
@@ -304,6 +319,21 @@ function mapTelegramMessage(row: DbTelegramMessage): TelegramMessage {
   };
 }
 
+function mapAuditLog(row: DbAuditLog): AuditLogEntry {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    actorUserId: row.actor_user_id,
+    actorName: row.actor_name,
+    action: row.action,
+    resourceType: row.resource_type,
+    resourceId: row.resource_id ?? undefined,
+    severity: row.severity,
+    metadata: row.metadata ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
 export function isSchemaMissingError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
   return (
@@ -391,7 +421,7 @@ export async function fetchAllCloudData(userId: string, userEmail: string, userN
     }
   }
 
-  const [txRes, cardRes, tpRes, debtRes, goalRes, invRes, tgRes] = await Promise.all([
+  const [txRes, cardRes, tpRes, debtRes, goalRes, invRes, tgRes, auditRes] = await Promise.all([
     supabase.from('transactions').select('*').order('date', { ascending: false }),
     supabase.from('credit_cards').select('*'),
     supabase.from('third_party_settlements').select('*').order('due_date', { ascending: true }),
@@ -399,6 +429,7 @@ export async function fetchAllCloudData(userId: string, userEmail: string, userN
     supabase.from('goals').select('*').order('deadline', { ascending: true }),
     supabase.from('investments').select('*'),
     supabase.from('telegram_messages').select('*').order('created_at', { ascending: true }),
+    supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(150),
   ]);
 
   const membersByWs = new Map<string, WorkspaceMember[]>();
@@ -442,6 +473,7 @@ export async function fetchAllCloudData(userId: string, userEmail: string, userN
       goals: ((goalRes.data ?? []) as DbGoal[]).map(mapGoal),
       investments: ((invRes.data ?? []) as DbInvestment[]).map(mapInvestment),
       telegramMessages: ((tgRes.data ?? []) as DbTelegramMessage[]).map(mapTelegramMessage),
+      auditLogs: auditRes.error ? [] : ((auditRes.data ?? []) as DbAuditLog[]).map(mapAuditLog),
       debtMonthlyBudgetByWorkspace,
     },
   };
@@ -686,4 +718,19 @@ export async function cloudUpdateProfile(
 ) {
   if (!supabase) return;
   await supabase.from('profiles').update(patch).eq('id', userId);
+}
+
+export async function cloudInsertAuditLog(entry: AuditLogEntry) {
+  if (!supabase) return;
+  await supabase.from('audit_logs').insert({
+    id: entry.id,
+    workspace_id: entry.workspaceId,
+    actor_user_id: entry.actorUserId,
+    actor_name: entry.actorName,
+    action: entry.action,
+    resource_type: entry.resourceType,
+    resource_id: entry.resourceId ?? null,
+    severity: entry.severity,
+    metadata: entry.metadata ?? {},
+  });
 }

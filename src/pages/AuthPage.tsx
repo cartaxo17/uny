@@ -20,6 +20,7 @@ import {
 import { useUny } from '../context/UnyContext';
 import { UnyLogo } from '../components/UnyLogo';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { evaluatePasswordStrength } from '../utils/security';
 
 export const AuthPage: React.FC = () => {
   const {
@@ -46,6 +47,7 @@ export const AuthPage: React.FC = () => {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+  const passwordStrength = evaluatePasswordStrength(regPassword);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -401,10 +403,10 @@ export const AuthPage: React.FC = () => {
                         <input
                           type="password"
                           required
-                          minLength={4}
+                          minLength={8}
                           value={regPassword}
                           onChange={(e) => setRegPassword(e.target.value)}
-                          placeholder="Mín. 4 caracteres"
+                          placeholder="Mín. 8 caracteres fortes"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                         />
                       </div>
@@ -415,7 +417,7 @@ export const AuthPage: React.FC = () => {
                         <input
                           type="password"
                           required
-                          minLength={4}
+                          minLength={8}
                           value={regConfirm}
                           onChange={(e) => setRegConfirm(e.target.value)}
                           placeholder="Repita a senha"
@@ -423,6 +425,40 @@ export const AuthPage: React.FC = () => {
                         />
                       </div>
                     </div>
+
+                    {regPassword.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold">
+                          <span className="text-slate-500">Força da senha</span>
+                          <span
+                            className={
+                              passwordStrength.valid ? 'text-emerald-600' : 'text-amber-600'
+                            }
+                          >
+                            {passwordStrength.label}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {[1, 2, 3, 4].map((level) => (
+                            <div
+                              key={level}
+                              className={`h-1.5 rounded-full transition ${
+                                passwordStrength.score >= level
+                                  ? passwordStrength.valid
+                                    ? 'bg-emerald-500'
+                                    : 'bg-amber-500'
+                                  : 'bg-slate-200'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        {passwordStrength.issues.length > 0 && (
+                          <p className="text-[10px] text-slate-500">
+                            {passwordStrength.issues.join(' • ')}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {error && (
                       <div className="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">

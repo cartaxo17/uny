@@ -180,6 +180,19 @@ export interface TelegramMessage {
   };
 }
 
+export interface AuditLogEntry {
+  id: string;
+  workspaceId: string | null;
+  actorUserId: string;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resourceId?: string;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  metadata?: Record<string, string | number | boolean>;
+  createdAt: string;
+}
+
 export type NavSection =
   | 'dashboard'
   | 'transactions'
@@ -233,6 +246,7 @@ export interface UnyState {
   goals: Goal[];
   investments: Investment[];
   telegramMessages: TelegramMessage[];
+  auditLogs: AuditLogEntry[];
   debtMonthlyBudgetByWorkspace: Record<string, number>;
   activeWorkspaceId: string;
   selectedMonth: string; // YYYY-MM

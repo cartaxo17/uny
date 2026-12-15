@@ -1,0 +1,44 @@
+name: Security & Vulnerability Audit (CVE / SLA)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly automated CVE scan every Monday at 08:00 UTC
+    - cron: '0 8 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci --ignore-scripts
+
+      - name: Dependency Vulnerability Audit (npm audit — Moderate+)
+        run: npm audit --audit-level=moderate
+
+      - name: Static Secret & Private Key Leak Check
+        run: |
+          if grep -rnE "(sb_secret_|service_role|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY)" src/ public/ index.html; then
+            echo "CRITICAL: Secret or private key detected in public frontend code!"
+            exit 1
+          fi
+          echo "No exposed secrets found in client bundle sources."
+
+      - name: Strict TypeScript & Production Build Verification
+        run: npm run build

@@ -22,7 +22,7 @@ import { ROLE_LABELS } from '../utils/format';
 import { WorkspaceModal } from '../components/WorkspaceModal';
 import { SuperAdminPage } from './SuperAdminPage';
 
-type SettingsTab = 'profile' | 'members' | 'workspaces' | 'platform';
+type SettingsTab = 'profile' | 'members' | 'workspaces' | 'audit' | 'platform';
 
 const SimulatedQRCode: React.FC<{ seed: string }> = ({ seed }) => {
   const size = 15;
@@ -75,6 +75,7 @@ export const SettingsPage: React.FC = () => {
     currentUser,
     activeWorkspace,
     userWorkspaces,
+    workspaceAuditLogs,
     effectiveRole,
     activeTheme,
     setWorkspaceTheme,
@@ -256,6 +257,19 @@ export const SettingsPage: React.FC = () => {
         >
           Meus Ambientes ({userWorkspaces.length})
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setTab('audit')}
+            className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition ${
+              tab === 'audit'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Auditoria & Segurança ({workspaceAuditLogs.length})
+          </button>
+        )}
         {currentUser.isSuperAdmin && (
           <button
             type="button"
@@ -914,7 +928,77 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: ADMINISTRAÇÃO DA PLATAFORMA (SUPER_ADMIN ONLY) */}
+      {/* TAB 4: AUDITORIA & SEGURANÇA (APPEND-ONLY IMMUTABLE LOGS) */}
+      {tab === 'audit' && isAdmin && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: 'Privilégio Mínimo (RLS)', status: 'Ativo (FORCE RLS)', color: 'text-emerald-600' },
+              { label: 'Transporte & Headers', status: 'TLS 1.3 + CSP + HSTS', color: 'text-emerald-600' },
+              { label: 'Rate Limiting + Senha Forte', status: '5 tent./min + Política', color: 'text-emerald-600' },
+              { label: 'Trilha de Auditoria', status: 'Imutável (Append-Only)', color: 'text-indigo-600' },
+            ].map((item) => (
+              <div key={item.label} className="bg-white rounded-2xl border border-slate-200 p-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  {item.label}
+                </div>
+                <div className={`mt-1.5 text-sm font-bold ${item.color}`}>{item.status}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Logs de Auditoria Imutáveis — {activeWorkspace.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Eventos críticos de autenticação, RBAC e alterações protegidos contra edição ou exclusão.
+                </p>
+              </div>
+            </div>
+
+            {workspaceAuditLogs.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-400">
+                Nenhum evento de auditoria registrado ainda nesta sessão.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {workspaceAuditLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                          log.severity === 'CRITICAL'
+                            ? 'bg-rose-50 text-rose-700'
+                            : log.severity === 'WARNING'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {log.severity}
+                      </span>
+                      <span className="font-mono font-bold text-slate-800">{log.action}</span>
+                      <span className="text-slate-500">
+                        por <strong className="text-slate-700">{log.actorName}</strong> ({log.resourceType})
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {new Date(log.createdAt).toLocaleString('pt-BR')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: ADMINISTRAÇÃO DA PLATAFORMA (SUPER_ADMIN ONLY) */}
       {tab === 'platform' && currentUser.isSuperAdmin && <SuperAdminPage embedded />}
 
       <WorkspaceModal open={wsModalOpen} onClose={() => setWsModalOpen(false)} />

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type {
   ApprovalStatus,
+  AuditLogEntry,
   CreditCard,
   Debt,
   DebtPlanItem,
@@ -40,6 +41,7 @@ import {
   cloudDeleteThirdParty,
   cloudDeleteTransaction,
   cloudDeleteWorkspace,
+  cloudInsertAuditLog,
   cloudInsertCard,
   cloudInsertDebt,
   cloudInsertGoal,
@@ -55,6 +57,16 @@ import {
   cloudUpdateWorkspace,
   fetchAllCloudData,
 } from '../lib/supabaseRepository';
+import {
+  checkRateLimit,
+  evaluatePasswordStrength,
+  isValidEmail,
+  recordRateLimitAttempt,
+  resetRateLimit,
+  sanitizeAmount,
+  sanitizeEmail,
+  sanitizeText,
+} from '../utils/security';
 
 const STORAGE_KEY = 'uny_finance_state_clean_v1';
 
@@ -181,6 +193,7 @@ interface UnyContextValue {
   workspaceGoals: Goal[];
   workspaceInvestments: Investment[];
   workspaceTelegramMessages: TelegramMessage[];
+  workspaceAuditLogs: AuditLogEntry[];
   activeDebtMonthlyBudget: number;
 
   // Analytics & Planners
@@ -263,6 +276,7 @@ function createEmptyState(): UnyState {
     goals: [],
     investments: [],
     telegramMessages: [],
+    auditLogs: [],
     debtMonthlyBudgetByWorkspace: {},
     activeWorkspaceId: '',
     selectedMonth: CURRENT_MONTH_KEY,
@@ -280,6 +294,7 @@ function loadState(): UnyState {
       if (parsed && Array.isArray(parsed.workspaces) && Array.isArray(parsed.users)) {
         return {
           ...parsed,
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           debtMonthlyBudgetByWorkspace: parsed.debtMonthlyBudgetByWorkspace ?? {},
         };
       }
@@ -381,6 +396,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         goals: data.goals,
         investments: data.investments,
         telegramMessages: data.telegramMessages,
+        auditLogs: data.auditLogs,
         debtMonthlyBudgetByWorkspace: data.debtMonthlyBudgetByWorkspace,
         activeWorkspaceId: data.workspaces[0]?.id ?? prev.activeWorkspaceId,
       }));
@@ -552,16 +568,68 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.telegramMessages, activeWsId]
   );
 
+  const workspaceAuditLogs = useMemo(
+    () =>
+      (state.auditLogs ?? []).filter(
+        (log) => log.workspaceId === activeWsId || log.workspaceId === null
+      ),
+    [state.auditLogs, activeWsId]
+  );
+
+  const recordAudit = (params: {
+    action: string;
+    resourceType: string;
+    resourceId?: string;
+    severity?: AuditLogEntry['severity'];
+    workspaceId?: string | null;
+    actorUserId?: string;
+    actorName?: string;
+    metadata?: Record<string, string | number | boolean>;
+  }) => {
+    const actorId = params.actorUserId ?? currentUser?.id;
+    if (!actorId) return;
+    const entry: AuditLogEntry = {
+      id: uid('audit'),
+      workspaceId: params.workspaceId === undefined ? activeWorkspace?.id ?? null : params.workspaceId,
+      actorUserId: actorId,
+      actorName: params.actorName ?? currentUser?.name ?? 'Usuário',
+      action: params.action,
+      resourceType: params.resourceType,
+      resourceId: params.resourceId,
+      severity: params.severity ?? 'INFO',
+      metadata: params.metadata,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      auditLogs: [entry, ...(prev.auditLogs ?? [])].slice(0, 200),
+    }));
+    if (isCloud && !cloudSchemaMissing) {
+      void cloudInsertAuditLog(entry);
+    }
+  };
+
   const activeDebtMonthlyBudget = useMemo(
     () => state.debtMonthlyBudgetByWorkspace[activeWsId] ?? 1500,
     [state.debtMonthlyBudgetByWorkspace, activeWsId]
   );
 
   // =========================================================
-  // AUTH & REGISTRATION (SUPABASE CLOUD + LOCAL DEMO FALLBACK)
+  // AUTH & REGISTRATION (ZERO TRUST + RATE LIMIT + SANITIZATION)
   // =========================================================
   const startLogin = async (email: string, password: string) => {
-    const normalized = email.trim().toLowerCase();
+    const normalized = sanitizeEmail(email);
+    const rl = checkRateLimit(`login:${normalized}`, 5, 60_000, 60_000);
+    if (!rl.allowed) {
+      return {
+        ok: false,
+        error: `Muitas tentativas de login. Aguarde ${rl.retryAfterSeconds}s antes de tentar novamente (Rate Limiting ativo).`,
+      };
+    }
+
+    if (!isValidEmail(normalized)) {
+      return { ok: false, error: 'Informe um endereço de e-mail válido.' };
+    }
 
     if (isCloud && supabase) {
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -569,43 +637,65 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         password,
       });
       if (error || !data.user) {
+        recordRateLimitAttempt(`login:${normalized}`);
         return {
           ok: false,
           error: error?.message || 'Credenciais inválidas no Supabase Auth.',
         };
       }
+      resetRateLimit(`login:${normalized}`);
       const name =
         typeof data.user.user_metadata?.name === 'string'
-          ? data.user.user_metadata.name
+          ? sanitizeText(data.user.user_metadata.name, 80)
           : normalized.split('@')[0];
       const hydrated = await hydrateFromSupabase(data.user.id, normalized, name);
       if (!hydrated.ok) {
         return { ok: false, error: hydrated.error };
       }
+      recordAudit({
+        action: 'AUTH_LOGIN_SUCCESS',
+        resourceType: 'auth',
+        severity: 'INFO',
+        workspaceId: null,
+        actorUserId: data.user.id,
+        actorName: name,
+        metadata: { provider: 'supabase_email' },
+      });
       setPendingUserId(data.user.id);
       setAuthStep('TWO_FACTOR');
       return { ok: true };
     }
 
     const user = state.users.find((u) => u.email.toLowerCase() === normalized);
-    if (!user) {
-      return { ok: false, error: 'Nenhuma conta encontrada com este e-mail.' };
+    if (!user || user.passwordHash !== password) {
+      recordRateLimitAttempt(`login:${normalized}`);
+      return { ok: false, error: 'E-mail ou senha incorretos.' };
     }
-    if (user.passwordHash !== password) {
-      return { ok: false, error: 'Senha incorreta. Tente novamente.' };
-    }
+    resetRateLimit(`login:${normalized}`);
+    recordAudit({
+      action: 'AUTH_LOGIN_SUCCESS',
+      resourceType: 'auth',
+      severity: 'INFO',
+      workspaceId: null,
+      actorUserId: user.id,
+      actorName: user.name,
+    });
     setPendingUserId(user.id);
     setAuthStep('TWO_FACTOR');
     return { ok: true };
   };
 
   const registerAccount = async (input: { name: string; email: string; password: string }) => {
-    const cleanName = input.name.trim();
-    const cleanEmail = input.email.trim().toLowerCase();
-    if (!cleanName || !cleanEmail || input.password.length < 6) {
+    const cleanName = sanitizeText(input.name, 80);
+    const cleanEmail = sanitizeEmail(input.email);
+    if (!cleanName || !isValidEmail(cleanEmail)) {
+      return { ok: false, error: 'Informe um nome e um e-mail válidos.' };
+    }
+    const strength = evaluatePasswordStrength(input.password);
+    if (!strength.valid) {
       return {
         ok: false,
-        error: 'Preencha nome, e-mail válido e senha (mínimo 6 caracteres).',
+        error: `Senha fraca: ${strength.issues.join(' • ')}.`,
       };
     }
 
@@ -1242,6 +1332,11 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // =========================================================
   const addTransaction = (input: AddTransactionInput): Transaction[] => {
     if (!activeWorkspace) return [];
+    const safeTitle = sanitizeText(input.title, 120);
+    const safeAmount = sanitizeAmount(Number(input.amount));
+    const safeCategory = sanitizeText(input.category, 60) || 'Outros';
+    const safeNotes = input.notes ? sanitizeText(input.notes, 240) : undefined;
+    if (!safeTitle || safeAmount <= 0) return [];
     const installments = Math.max(1, Math.min(36, Math.round(input.totalInstallments || 1)));
     const createdByUserId = currentUser?.id ?? '';
     const created: Transaction[] = [];
@@ -1250,18 +1345,18 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const tx: Transaction = {
         id: uid('tx'),
         workspaceId: activeWorkspace.id,
-        title: input.title.trim(),
-        amount: Number(input.amount),
+        title: safeTitle,
+        amount: safeAmount,
         type: input.type,
         frequency: input.frequency,
-        category: input.category,
+        category: safeCategory,
         date: input.date,
         monthKey: getMonthKeyFromDate(input.date),
         status: input.status,
         paymentMethod: input.paymentMethod,
         cardId: input.paymentMethod === 'CREDIT_CARD' ? input.cardId : undefined,
         createdByUserId,
-        notes: input.notes?.trim() || undefined,
+        notes: safeNotes,
         source: input.source ?? 'WEB',
         isChildExpense: input.isChildExpense,
         isEmployeeExpense: input.isEmployeeExpense,
@@ -1270,18 +1365,18 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       created.push(tx);
     } else {
       const groupId = uid('inst');
-      const perInstallment = Number((input.amount / installments).toFixed(2));
+      const perInstallment = sanitizeAmount(safeAmount / installments);
       for (let i = 1; i <= installments; i++) {
         const instDate = addMonthsToDate(input.date, i - 1);
         const instMonth = getMonthKeyFromDate(instDate);
         created.push({
           id: uid('tx'),
           workspaceId: activeWorkspace.id,
-          title: input.title.trim(),
+          title: safeTitle,
           amount: perInstallment,
           type: input.type,
           frequency: 'VARIABLE',
-          category: input.category,
+          category: safeCategory,
           date: instDate,
           monthKey: instMonth,
           status: i === 1 ? input.status : 'PENDING',
@@ -1291,7 +1386,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           installmentNumber: i,
           totalInstallments: installments,
           createdByUserId,
-          notes: input.notes?.trim() || undefined,
+          notes: safeNotes,
           source: input.source ?? 'WEB',
         });
       }
@@ -2069,6 +2164,7 @@ export const UnyProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     workspaceGoals,
     workspaceInvestments,
     workspaceTelegramMessages,
+    workspaceAuditLogs,
     activeDebtMonthlyBudget,
     getMonthlySummary,
     computeDebtPayoffPlan,

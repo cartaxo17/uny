@@ -158,7 +158,7 @@ export const AuthPage: React.FC = () => {
             Sua vida financeira organizada, sem misturar as coisas.
           </h1>
           <p className="mt-4 text-slate-300 text-sm lg:text-base leading-relaxed max-w-md">
-            Controle receitas, parcelas futuras, cartões, terceiros, dívidas com planejamento de quitação, metas e investimentos — protegido por 2FA e RBAC real por ambiente.
+            Controle completo de gastos, metas e investimentos com privacidade por ambiente.
           </p>
 
           <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5 max-w-lg">
@@ -166,18 +166,18 @@ export const AuthPage: React.FC = () => {
               <div className="w-8 h-8 rounded-lg bg-teal-500/20 text-teal-300 flex items-center justify-center mb-2.5">
                 <Home className="w-4 h-4" />
               </div>
-              <p className="text-sm font-semibold">Ambientes Casa</p>
+              <p className="text-sm font-semibold">Vida Pessoal & Casa</p>
               <p className="text-xs text-slate-400 mt-1">
-                Orçamento do casal, Casa da Mãe e mesada educativa para dependentes.
+                Despesas da família, metas e controle de dependentes.
               </p>
             </div>
             <div className="p-4 rounded-2xl bg-white/5 border border-white/10">
               <div className="w-8 h-8 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center mb-2.5">
                 <Building2 className="w-4 h-4" />
               </div>
-              <p className="text-sm font-semibold">Ambientes Empresa</p>
+              <p className="text-sm font-semibold">Negócios & PJ</p>
               <p className="text-xs text-slate-400 mt-1">
-                Fluxo de caixa PJ e reembolsos de funcionários com permissões RBAC.
+                Gestão empresarial, reembolsos e níveis de acesso.
               </p>
             </div>
           </div>
